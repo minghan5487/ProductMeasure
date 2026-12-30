@@ -2,7 +2,50 @@ import SwiftUI
 import UIKit
 
 struct ContentView: View {
+    enum Mode { case menu, quick, scan }
+    @State private var mode: Mode = .menu
+
+    var body: some View {
+        switch mode {
+        case .menu: MenuView(mode: $mode)
+        case .quick: QuickMeasureView(onClose: { mode = .menu })
+        case .scan: ScanFlowView(onClose: { mode = .menu })
+        }
+    }
+}
+
+private struct MenuView: View {
+    @Binding var mode: ContentView.Mode
+    var body: some View {
+        VStack(spacing: 18) {
+            Text("商品尺寸").font(.largeTitle.bold())
+            Button { mode = .scan } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("精準掃描", systemImage: "cube.transparent").font(.title3.bold())
+                    Text("繞商品一圈，建出 3D 模型，算出長寬高。任何形狀都可以。").font(.footnote).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding()
+            }
+            .buttonStyle(.bordered).tint(.orange)
+            .disabled(!ScanModel.isSupported)
+            Button { mode = .quick } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("快速量", systemImage: "ruler").font(.title3.bold())
+                    Text("對準商品，即時框出大概的長寬高。").font(.footnote).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading).padding()
+            }
+            .buttonStyle(.bordered)
+            if !ScanModel.isSupported {
+                Text("這支手機不支援精準掃描（需要 LiDAR 與 iOS 17 以上）").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .padding(24)
+        .preferredColorScheme(.dark)
+    }
+}
+
+struct QuickMeasureView: View {
     @StateObject private var model = MeasureModel()
+    let onClose: () -> Void
 
     var body: some View {
         ZStack {
@@ -16,8 +59,11 @@ struct ContentView: View {
                 ARMeasureView(model: model).ignoresSafeArea()
                 Reticle(active: model.box != nil)
                 VStack {
+                    HStack {
+                        Button(action: onClose) { Image(systemName: "chevron.left").font(.headline).padding(12).background(.ultraThinMaterial, in: Circle()) }
+                        Spacer()
+                    }
                     StatusPill(state: model.state)
-                        .padding(.top, 8)
                     Spacer()
                     BottomPanel(model: model)
                 }

@@ -14,6 +14,7 @@ targets:
       - path: ProductMeasure.swiftpm/MeasureModel.swift
       - path: ProductMeasure.swiftpm/Measurer.swift
       - path: ProductMeasure.swiftpm/ImageMaker.swift
+      - path: ProductMeasure.swiftpm/ScanFlow.swift
     info:
       path: build/Info.plist
       properties:
