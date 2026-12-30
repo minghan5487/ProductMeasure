@@ -8,27 +8,36 @@ const DEPTH_MM = 15;   // 依實測（AirPods Pro 盒）校正
 const dist = (d, i, j) => { const a = d[i] - d[j], b = d[i + 1] - d[j + 1], c = d[i + 2] - d[j + 2]; return Math.sqrt(a * a + b * b + c * c); };
 const lum = (d, i) => (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
 
-// 從畫面中央長出商品區域
+// 從種子點長出商品區域：只看「和商品顏色像不像」，不會被蓋子縫、logo、反光切斷；之後補洞
 function grow(img, sp) {
   const { width: W, height: H, data: d } = img, N = W * H;
   const cx = Math.max(3, Math.min(W - 4, Math.round(sp ? sp[0] : W / 2))), cy = Math.max(3, Math.min(H - 4, Math.round(sp ? sp[1] : H / 2)));
-  // 種子顏色：中央 7×7 的平均
-  const seed = [0, 0, 0]; let n = 0;
-  for (let y = cy - 3; y <= cy + 3; y++) for (let x = cx - 3; x <= cx + 3; x++) { const i = (y * W + x) * 4; seed[0] += d[i]; seed[1] += d[i + 1]; seed[2] += d[i + 2]; n++; }
-  seed[0] /= n; seed[1] /= n; seed[2] /= n;
+  // 種子顏色：種子附近 9×9 的中位數（避開剛好點在字或縫上）
+  const rs = [], gs = [], bs = [];
+  for (let y = cy - 4; y <= cy + 4; y++) for (let x = cx - 4; x <= cx + 4; x++) { const i = (y * W + x) * 4; rs.push(d[i]); gs.push(d[i + 1]); bs.push(d[i + 2]); }
+  const med = a => a.sort((p, q) => p - q)[a.length >> 1], seed = [med(rs), med(gs), med(bs)];
   const sd = i => Math.hypot(d[i] - seed[0], d[i + 1] - seed[1], d[i + 2] - seed[2]);
+  const raw = new Uint8Array(N);
+  for (let i = 0; i < N; i++) if (sd(i * 4) < 62) raw[i] = 1;
+  // 閉運算補縫（半徑 3），再取和種子相連的那一塊，最後補洞
+  const closed = erode(dilate(raw, W, H, 3), W, H, 3);
   const mask = new Uint8Array(N), st = [cy * W + cx];
+  if (!closed[cy * W + cx]) return { mask, area: 0, W, H, seed };
   mask[cy * W + cx] = 1; let area = 0;
-  while (st.length) {
-    const p = st.pop(), x = p % W, y = (p - x) / W; area++;
-    for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, y > 0 ? p - W : -1, y < H - 1 ? p + W : -1]) {
-      if (q < 0 || mask[q]) continue;
-      if (dist(d, p * 4, q * 4) < 20 && sd(q * 4) < 75) { mask[q] = 1; st.push(q); }
-    }
-  }
+  while (st.length) { const p = st.pop(), x = p % W; area++; for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) if (q >= 0 && q < N && closed[q] && !mask[q]) { mask[q] = 1; st.push(q); } }
+  area += fillHoles(mask, W, H);
   return { mask, area, W, H, seed };
 }
-
+function dilate(m, W, H, r) { const o = new Uint8Array(m.length); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (m[y * W + x]) for (let dy = -r; dy <= r; dy++) { const yy = y + dy; if (yy < 0 || yy >= H) continue; for (let dx = -r; dx <= r; dx++) { const xx = x + dx; if (xx >= 0 && xx < W) o[yy * W + xx] = 1; } } return o; }
+function erode(m, W, H, r) { const o = new Uint8Array(m.length); for (let y = r; y < H - r; y++) for (let x = r; x < W - r; x++) { let ok = 1; for (let dy = -r; dy <= r && ok; dy++) for (let dx = -r; dx <= r; dx++) if (!m[(y + dy) * W + x + dx]) { ok = 0; break; } o[y * W + x] = ok; } return o; }
+function fillHoles(m, W, H) {
+  const out = new Uint8Array(m.length), st = [];
+  for (let x = 0; x < W; x++) for (const y of [0, H - 1]) { const i = y * W + x; if (!m[i] && !out[i]) { out[i] = 1; st.push(i); } }
+  for (let y = 0; y < H; y++) for (const x of [0, W - 1]) { const i = y * W + x; if (!m[i] && !out[i]) { out[i] = 1; st.push(i); } }
+  while (st.length) { const p = st.pop(), x = p % W; for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) if (q >= 0 && q < m.length && !m[q] && !out[q]) { out[q] = 1; st.push(q); } }
+  let added = 0; for (let i = 0; i < m.length; i++) if (!m[i] && !out[i]) { m[i] = 1; added++; }
+  return added;
+}
 // 開運算：去掉比 k 像素還細的部分（例如卡片那條線、雜點）
 function open(mask, W, H, k) {
   const er = new Uint8Array(mask.length), out = new Uint8Array(mask.length), r = k >> 1;
@@ -70,19 +79,9 @@ function check(g) {
   return null;
 }
 
-// ---- 側面：長、高（任何角度：手機直拿、橫拿、歪拿都可以）----
-function side(img, refMM, tr) {
-  const sp = findSeed(img, tr); if (!sp) return { error: '跟丟了：點一下畫面上的商品', lost: true };
-  const g = grow(img, sp), e = check(g); if (e) return { error: e, lost: !!tr };
-  const { W, H } = g, d = img.data, m = open(g.mask, W, H, 5), b = bbox(m, W, H);
-  if (b.a < 50) return { error: '把商品放進畫面' };
-  if (b.x0 <= 1 || b.x1 >= W - 2 || b.y0 <= 1 || b.y1 >= H - 2) return { error: '商品要整個在畫面裡，鏡頭拿遠一點' };
-  // 商品的方向：最小外接矩形
-  const pts = [];
-  for (let y = b.y0; y <= b.y1; y++) for (let x = b.x0; x <= b.x1; x++) { const i = y * W + x; if (m[i] && (!m[i - 1] || !m[i + 1] || !m[i - W] || !m[i + W])) pts.push([x + .5, y + .5]); }
-  const r = minRect(hull(pts)), C = r.corners;
-  const tk = { x: C.reduce((a, p) => a + p[0], 0) / 4, y: C.reduce((a, p) => a + p[1], 0) / 4, c: g.seed };
-
+function side(img, refMM, tr) { const a = analyze(img, refMM, tr); return a; }
+function sideCard(img, m, b, r, tk, refMM, W, H) {
+  const d = img.data, C = r.corners;
   // 卡片從側面看是一條「比兩側都亮、偏灰白」的細線
   const L_ = (x, y) => { x = Math.round(x); y = Math.round(y); return (x < 0 || y < 0 || x >= W || y >= H) ? -1 : lum(d, (y * W + x) * 4); };
   const isLine = (x, y, nx, ny) => {
@@ -110,17 +109,16 @@ function side(img, refMM, tr) {
       if (lo.last === null || hi.last === null) continue;
       const len = hi.last - lo.last;
       if (len > len0 * 1.05 && (!best || len > best.len))
-        best = { len, side: len0, other: s2 % 2 ? r.w : r.h, edge: lo.edge || hi.edge,
+        best = { len, side: len0, off, other: s2 % 2 ? r.w : r.h, edge: lo.edge || hi.edge,
                  x0: ax + ux * lo.last, y0: ay + uy * lo.last, x1: ax + ux * hi.last, y1: ay + uy * hi.last };
     }
   }
-  if (!best) return { error: '找不到卡片：卡片要墊在商品底下，兩端露出商品外面', poly: C, track: tk };
-  if (best.edge) return { error: '卡片兩端要完整入鏡，鏡頭拿遠一點', poly: C, card: best, track: tk };
-  // 深度修正（見上方 DEPTH_MM）
+  if (!best) return { error: '找不到卡片。從上面拍：卡片平放在商品旁邊、留一點空隙；從側面拍：卡片墊在商品底下、兩端露出來' };
+  if (best.edge) return { error: '卡片兩端要完整入鏡，鏡頭拿遠一點', card: best };
   const f = 26 / 43.267 * Math.hypot(W, H), Z = f * refMM / best.len, k = refMM / best.len * (1 + DEPTH_MM / Z);
-  // 平行卡片的那一邊 = 長，垂直的 = 高
+  // 商品就坐在卡片上：高 = 卡片那條線到商品另一側的距離（白色商品和卡片黏在一起時也不會算多）
   const par = best.side, perp = Math.abs(par - r.w) < Math.abs(par - r.h) ? r.h : r.w;
-  return { L: par * k, H: perp * k, poly: C, card: best, Z, track: tk, sharp: sharpness(img, b) };
+  return { L: par * k, H: Math.max(1, perp + best.off) * k, card: best, Z };
 }
 const rect = b => [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]];
 
@@ -180,6 +178,60 @@ function sheet(L, W, H) {
   return c.toDataURL('image/png');
 }
 
-const api = { side, top, sheet, grow };
+// ---- 俯視：卡片平放（在商品旁邊或底下都可以，四個角要露出來）----
+function flatCard(img, productMask) {
+  const { width: W, height: H, data: d } = img, N = W * H;
+  // 背景色：畫面邊緣一圈的中位數
+  const rs = [], gs = [], bs = [];
+  for (let x = 0; x < W; x += 2) for (const y of [2, H - 3]) { const i = (y * W + x) * 4; rs.push(d[i]); gs.push(d[i + 1]); bs.push(d[i + 2]); }
+  for (let y = 0; y < H; y += 2) for (const x of [2, W - 3]) { const i = (y * W + x) * 4; rs.push(d[i]); gs.push(d[i + 1]); bs.push(d[i + 2]); }
+  const med = a => a.sort((p, q) => p - q)[a.length >> 1], bg = [med(rs), med(gs), med(bs)];
+  const pd = dilate(productMask, W, H, 3), fg = new Uint8Array(N);
+  for (let i = 0; i < N; i++) if (!pd[i] && Math.hypot(d[i * 4] - bg[0], d[i * 4 + 1] - bg[1], d[i * 4 + 2] - bg[2]) > 45) fg[i] = 1;
+  const clean = dilate(erode(fg, W, H, 1), W, H, 1);
+  // 連通區塊
+  const lab = new Int32Array(N); let best = null, id = 0;
+  for (let i = 0; i < N; i++) {
+    if (!clean[i] || lab[i]) continue;
+    id++; const st = [i], pts = []; lab[i] = id; let area = 0;
+    while (st.length) { const p = st.pop(), x = p % W, y = (p - x) / W; area++; let edge = false;
+      for (const q of [x > 0 ? p - 1 : -1, x < W - 1 ? p + 1 : -1, p - W, p + W]) { if (q < 0 || q >= N || !clean[q]) { edge = true; continue; } if (!lab[q]) { lab[q] = id; st.push(q); } }
+      if (edge) pts.push([x + .5, y + .5]); }
+    if (area < N * 0.004 || pts.length < 12) continue;
+    const h = hull(pts), r = minRect(h), rectA = r.w * r.h, hullA = polyArea(h);
+    const asp = Math.max(r.w, r.h) / Math.max(1, Math.min(r.w, r.h));
+    if (hullA / rectA < 0.88 || asp < 1.4 || asp > 1.8 || area < rectA * 0.3) continue;
+    // 卡片的四個角要在畫面裡
+    if (r.corners.some(([x, y]) => x < 2 || y < 2 || x > W - 3 || y > H - 3)) continue;
+    const score = Math.abs(asp - 1.585);
+    if (!best || score < best.score) best = { score, r, long: Math.max(r.w, r.h) };
+  }
+  return best;
+}
+function polyArea(p) { let a = 0; for (let i = 0; i < p.length; i++) { const q = p[(i + 1) % p.length]; a += p[i][0] * q[1] - q[0] * p[i][1]; } return Math.abs(a) / 2; }
+
+// 自動判斷：看得到平放的卡片 → 俯視量長寬；看得到卡片側邊那條線 → 側面量長高
+function analyze(img, refMM, tr) {
+  const sp = findSeed(img, tr); if (!sp) return { error: '跟丟了：點一下畫面上的商品', lost: true };
+  const g = grow(img, sp), e = check(g); if (e) return { error: e, lost: !!tr };
+  const { W, H } = g, m = open(g.mask, W, H, 5), b = bbox(m, W, H);
+  if (b.a < 50) return { error: '把商品放進畫面' };
+  if (b.x0 <= 1 || b.x1 >= W - 2 || b.y0 <= 1 || b.y1 >= H - 2) return { error: '商品要整個在畫面裡，鏡頭拿遠一點' };
+  const pts = [];
+  for (let y = b.y0; y <= b.y1; y++) for (let x = b.x0; x <= b.x1; x++) { const i = y * W + x; if (m[i] && (!m[i - 1] || !m[i + 1] || !m[i - W] || !m[i + W])) pts.push([x + .5, y + .5]); }
+  const pr = minRect(hull(pts)), C = pr.corners;
+  const tk = { x: C.reduce((a, p) => a + p[0], 0) / 4, y: C.reduce((a, p) => a + p[1], 0) / 4, c: g.seed };
+  const sharp = sharpness(img, b), f = 26 / 43.267 * Math.hypot(W, H);
+  const card = flatCard(img, m);
+  if (card) {
+    const k = refMM / card.long, Z = f * refMM / card.long;
+    return { mode: 'top', L: Math.max(pr.w, pr.h) * k, W: Math.min(pr.w, pr.h) * k, Z, poly: C, cardPoly: card.r.corners, track: tk, sharp };
+  }
+  const sd = sideCard(img, m, b, pr, tk, refMM, W, H);
+  if (sd.error) return Object.assign(sd, { poly: C, track: tk });
+  return Object.assign(sd, { mode: 'side', poly: C, track: tk, sharp });
+}
+
+const api = { analyze, side, top, sheet, grow };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LiveMeasure = api;
 })(typeof self !== 'undefined' ? self : this);

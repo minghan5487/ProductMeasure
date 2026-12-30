@@ -48,7 +48,7 @@ video,#ov{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 <div id="stage"><video id="vid" playsinline muted autoplay></video><canvas id="ov"></canvas></div>
 <div class="ret"></div>
 <div class="top">
-  <div class="steps"><span id="st1" class="on">1 側面：長＋高</span><span id="st2">2 俯視：寬</span></div>
+  <div class="steps"><span id="st1">長寬：從上面拍</span><span id="st2">高：從側面拍</span></div>
   <div class="pill" id="msg">準備中…</div>
 </div>
 <div class="panel">
@@ -60,21 +60,24 @@ video,#ov{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
   <div class="bar"><i id="prog"></i></div>
   <div class="btns">
     <button id="redo">↺ 重來</button>
-    <button id="lock" class="pri">記下這一步</button>
+    <button id="lock" class="pri">現在記下</button>
     <label>🖼 用照片<input type="file" accept="image/*" id="file" hidden></label>
   </div>
   <div class="cfg">尺規：<select id="ref"><option value="85.6">信用卡／悠遊卡 85.6mm</option><option value="90">名片 90mm</option></select></div>
 </div>
 <div id="start">
   <h1>商品尺寸掃描</h1>
-  <p><b>步驟 1</b>：把卡片墊在商品底下（卡片比商品長、兩端露出來），從側面拍到商品。<br><b>步驟 2</b>：把商品平放，從上方拍到商品。<br>商品會被自動追蹤；追錯了就點一下畫面上的商品。拿穩 1～2 秒會自動記下。</p>
+  <p>程式會自己判斷你是從上面還是從側面拍，兩種各拍到一次就有長寬高。<br><br>
+  <b>從上面拍</b>：卡片平放在商品<b>旁邊</b>（留一點空隙、四個角都入鏡）→ 量長、寬<br>
+  <b>從側面拍</b>：卡片<b>墊在商品底下</b>、兩端露出來 → 量高<br><br>
+  商品會被自動追蹤，追錯了就點一下畫面上的商品。拿穩 1～2 秒會自動記下。</p>
   <button id="go">開啟鏡頭</button>
   <label>沒有鏡頭？改用照片<input type="file" accept="image/*" id="file0" hidden></label>
   <p id="err" style="color:#ff8a6a"></p>
 </div>
 <div id="res">
   <h2 id="rt"></h2>
-  <p>以卡片長度為尺規換算。一般鏡頭約有 ±5% 誤差；商品越接近卡片、鏡頭越正越準。</p>
+  <p>以卡片為尺規換算，長寬已依高度修正。一般鏡頭約有 ±5% 誤差，鏡頭越正越準。</p>
   <img id="sheet" alt="尺寸圖">
   <p>長按圖片可以存到相簿。</p>
   <button id="again">再量一個</button>
@@ -86,128 +89,109 @@ video,#ov{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 const $ = id => document.getElementById(id);
 const vid = $('vid'), ov = $('ov'), octx = ov.getContext('2d');
 const work = document.createElement('canvas'), wctx = work.getContext('2d', { willReadFrequently: true });
-let step = 1, hist = [], side = null, topRatio = null, running = false, track = null, sharpMax = 0, lostSince = 0;
 const f1 = v => v.toFixed(1);
+let res = { top: null, side: null }, hist = { top: [], side: [] }, running = false, track = null, sharpMax = 0, lostSince = 0, lastSrc = [0, 0], lastMode = null;
 
 function setMsg(t) { $('msg').textContent = t; }
-function showDims() {
-  const L = side ? side.L : null, H = side ? side.H : null, W = side && topRatio ? side.L * topRatio : null;
-  $('dL').textContent = L ? f1(L) : '—'; $('dH').textContent = H ? f1(H) : '—'; $('dW').textContent = W ? f1(W) : '—';
-  $('dL').classList.toggle('lock', !!side); $('dH').classList.toggle('lock', !!side); $('dW').classList.toggle('lock', !!topRatio);
-  $('st1').className = side ? 'done' : (step === 1 ? 'on' : ''); $('st2').className = topRatio ? 'done' : (step === 2 ? 'on' : '');
+const med = (a, k) => { const v = a.map(h => h[k]).sort((p, q) => p - q); return v[v.length >> 1]; };
+// 合併：俯視的長寬要扣掉「商品頂面比卡片高 → 看起來偏大」的部分（需要先知道高）
+function combined() {
+  const T = res.top, S = res.side;
+  let L = null, W = null, H = S ? S.H : null;
+  if (T) { const k = H && T.Z > H * 1.2 ? 1 - H / T.Z : 1; L = T.L * k; W = T.W * k; }
+  else if (S) L = S.L;
+  return { L, W, H, corrected: !!(T && H) };
+}
+function showDims(live) {
+  const c = combined(), set = (id, v, lk) => { $(id).textContent = v ? f1(v) : '—'; $(id).classList.toggle('lock', !!lk); };
+  set('dL', c.L ?? (live && live.L), c.L); set('dW', c.W ?? (live && live.W), c.W); set('dH', c.H ?? (live && live.H), c.H);
+  $('st1').className = res.top ? 'done' : (lastMode === 'top' ? 'on' : '');
+  $('st2').className = res.side ? 'done' : (lastMode === 'side' ? 'on' : '');
 }
 
-// 取得一幀（影片或照片），縮到寬 360 處理
-function grab(src, sw, sh) {
-  const W = 360, H = Math.round(sh / sw * W);
-  work.width = W; work.height = H; wctx.drawImage(src, 0, 0, W, H);
-  return wctx.getImageData(0, 0, W, H);
-}
-// 把處理座標畫回螢幕（object-fit: cover）
-function mapper(sw, sh) {
-  const vw = ov.clientWidth, vh = ov.clientHeight, s = Math.max(vw / sw, vh / sh), ox = (vw - sw * s) / 2, oy = (vh - sh * s) / 2, k = sw / 360;
-  return (x, y) => [ox + x * k * s, oy + y * k * s];
-}
+function grab(src, sw, sh) { const W = 360, H = Math.round(sh / sw * W); work.width = W; work.height = H; wctx.drawImage(src, 0, 0, W, H); return wctx.getImageData(0, 0, W, H); }
+function mapper(sw, sh) { const vw = ov.clientWidth, vh = ov.clientHeight, s = Math.max(vw / sw, vh / sh), ox = (vw - sw * s) / 2, oy = (vh - sh * s) / 2, k = sw / 360; return (x, y) => [ox + x * k * s, oy + y * k * s]; }
 function draw(det, sw, sh) {
   const dpr = devicePixelRatio || 1;
   if (ov.width !== ov.clientWidth * dpr) { ov.width = ov.clientWidth * dpr; ov.height = ov.clientHeight * dpr; }
   octx.setTransform(dpr, 0, 0, dpr, 0, 0); octx.clearRect(0, 0, ov.clientWidth, ov.clientHeight);
   if (!det) return;
-  const M = mapper(sw, sh);
-  if (det.poly) {
-    octx.strokeStyle = '#ff7a1a'; octx.lineWidth = 3; octx.fillStyle = 'rgba(255,122,26,.15)';
-    octx.beginPath(); det.poly.forEach((p, i) => { const q = M(...p); i ? octx.lineTo(...q) : octx.moveTo(...q); }); octx.closePath(); octx.fill(); octx.stroke();
-  }
-  if (det.card) {
-    const a = M(det.card.x0, det.card.y0 ?? det.card.y), b = M(det.card.x1, det.card.y1 ?? det.card.y);
-    octx.strokeStyle = '#3aa0ff'; octx.lineWidth = 5; octx.beginPath(); octx.moveTo(...a); octx.lineTo(...b); octx.stroke();
-  }
+  const M = mapper(sw, sh), poly = (pts, col, fill) => { octx.strokeStyle = col; octx.lineWidth = 3; octx.fillStyle = fill; octx.beginPath(); pts.forEach((p, i) => { const q = M(...p); i ? octx.lineTo(...q) : octx.moveTo(...q); }); octx.closePath(); octx.fill(); octx.stroke(); };
+  if (det.poly) poly(det.poly, '#ff7a1a', 'rgba(255,122,26,.12)');
+  if (det.cardPoly) poly(det.cardPoly, '#3aa0ff', 'rgba(58,160,255,.12)');
+  if (det.card) { const a = M(det.card.x0, det.card.y0), b = M(det.card.x1, det.card.y1); octx.strokeStyle = '#3aa0ff'; octx.lineWidth = 5; octx.beginPath(); octx.moveTo(...a); octx.lineTo(...b); octx.stroke(); }
 }
 
 function process(img, sw, sh) {
-  const refMM = +$('ref').value, now = performance.now();
-  const det = step === 1 ? LiveMeasure.side(img, refMM, track) : LiveMeasure.top(img, track);
+  const now = performance.now(), det = LiveMeasure.analyze(img, +$('ref').value, track);
   if (det && det.track) track = det.track;
   draw(det, sw, sh);
-  // 失敗的幀不清掉累積，只有跟丟超過 1.5 秒才放掉追蹤
   if (!det || det.error) {
     setMsg(det && det.error || '點一下畫面上的商品');
     if (det && det.lost) { if (!lostSince) lostSince = now; if (now - lostSince > 1500) { track = null; lostSince = 0; } }
     return refresh(now);
   }
-  lostSince = 0;
-  // 晃動模糊的幀跳過
+  lostSince = 0; lastMode = det.mode;
   sharpMax = Math.max(sharpMax * 0.995, det.sharp || 0);
   if (det.sharp < sharpMax * 0.82) { setMsg('有點晃，拿穩一點'); return refresh(now); }
-  det.t = now; hist.push(det);
-  if (step === 1) setMsg('追蹤中…拿穩 1～2 秒'); else setMsg('追蹤中…拿穩 1～2 秒');
+  if (res[det.mode]) { setMsg(det.mode === 'top' ? '長寬已經記下了 → 換從側面拍（卡片墊在底下）量高' : '高已經記下了 → 換從上面拍（卡片放旁邊）量長寬'); return refresh(now); }
+  det.t = now; hist[det.mode].push(det);
+  setMsg(det.mode === 'top' ? '從上面看到了，拿穩…正在量長寬' : '從側面看到了，拿穩…正在量高');
   refresh(now);
 }
-// 用最近 2.5 秒的好幀：中位數當讀數，20–80 百分位的差當穩定度
 function refresh(now) {
-  hist = hist.filter(h => now - h.t < 2500);
-  if (!hist.length) { $('prog').style.width = '0'; return; }
-  const key = step === 1 ? 'L' : 'ratio', v = hist.map(h => h[key]).sort((a, b) => a - b), q = p => v[Math.min(v.length - 1, Math.floor(p * v.length))];
-  const med = q(0.5), spread = (q(0.8) - q(0.2)) / med, enough = Math.min(1, hist.length / 8);
-  $('prog').style.width = enough * (spread < 0.05 ? 100 : 60) + '%';
-  if (step === 1) { $('dL').textContent = f1(med); $('dH').textContent = f1(median('H')); }
-  else if (side) $('dW').textContent = f1(side.L * med);
-  if (hist.length >= 8 && spread < 0.05) commit();
+  for (const m of ['top', 'side']) hist[m] = hist[m].filter(h => now - h.t < 2500);
+  const m = lastMode, h = m ? hist[m] : [];
+  if (!m || !h.length || res[m]) { $('prog').style.width = res[m] ? '100%' : '0'; showDims(); return; }
+  const v = h.map(x => x.L).sort((a, b) => a - b), q = p => v[Math.min(v.length - 1, Math.floor(p * v.length))], spread = (q(0.8) - q(0.2)) / q(0.5);
+  $('prog').style.width = Math.min(1, h.length / 8) * (spread < 0.05 ? 100 : 60) + '%';
+  showDims(m === 'top' ? { L: med(h, 'L'), W: med(h, 'W') } : { L: med(h, 'L'), H: med(h, 'H') });
+  if (h.length >= 8 && spread < 0.05) commit(m);
 }
-function median(key) { const v = hist.map(h => h[key]).sort((a, b) => a - b); return v[v.length >> 1]; }
-function commit() {
-  if (!hist.length) return;
-  if (step === 1) { side = { L: median('L'), H: median('H') }; step = 2; hist = []; track = null; sharpMax = 0; try { navigator.vibrate && navigator.vibrate(40); } catch (e) {} setMsg('✓ 長和高記下了。把商品平放，從正上方對準'); }
-  else { topRatio = median('ratio'); hist = []; showResult(); }
+function commit(m) {
+  m = m || lastMode; const h = m && hist[m]; if (!h || !h.length) return;
+  res[m] = m === 'top' ? { L: med(h, 'L'), W: med(h, 'W'), Z: med(h, 'Z') } : { L: med(h, 'L'), H: med(h, 'H') };
+  hist[m] = []; try { navigator.vibrate && navigator.vibrate(40); } catch (e) {}
   showDims();
+  if (res.top && res.side) return showResult();
+  setMsg(m === 'top' ? '✓ 長寬記下了 → 換從側面拍（卡片墊在商品底下）量高' : '✓ 高記下了 → 換從上面拍（卡片平放在商品旁邊）量長寬');
 }
-$('lock').onclick = commit;
-// 點畫面指定要追蹤的商品
+$('lock').onclick = () => commit();
+function reset() { res = { top: null, side: null }; hist = { top: [], side: [] }; track = null; sharpMax = 0; lastMode = null; $('prog').style.width = '0'; showDims(); setMsg('從上面或側面拍都可以，程式會自己判斷'); }
+$('redo').onclick = reset;
+$('again').onclick = () => { $('res').style.display = 'none'; reset(); };
 $('stage').addEventListener('click', e => {
-  const sw = vid.videoWidth || lastSrc[0], sh = vid.videoHeight || lastSrc[1]; if (!sw) return;
+  const sw = vid.videoWidth || lastSrc[0], sh = vid.videoHeight || lastSrc[1]; if (!sw || !work.width) return;
   const vw = ov.clientWidth, vh = ov.clientHeight, s = Math.max(vw / sw, vh / sh), ox = (vw - sw * s) / 2, oy = (vh - sh * s) / 2, k = sw / 360;
-  const x = (e.clientX - ox) / s / k, y = (e.clientY - oy) / s / k;
-  const i = ((Math.round(y) * 360) + Math.round(x)) * 4, d = wctx.getImageData(0, 0, work.width, work.height).data;
-  track = { x, y, c: [d[i], d[i + 1], d[i + 2]] }; hist = []; sharpMax = 0;
-  setMsg('已鎖定這個商品，拿穩');
+  const x = (e.clientX - ox) / s / k, y = (e.clientY - oy) / s / k, i = (Math.round(y) * work.width + Math.round(x)) * 4, d = wctx.getImageData(0, 0, work.width, work.height).data;
+  track = { x, y, c: [d[i], d[i + 1], d[i + 2]] }; sharpMax = 0; setMsg('已鎖定這個商品，拿穩');
 });
-let lastSrc = [0, 0];
-$('redo').onclick = () => { step = 1; side = null; topRatio = null; hist = []; track = null; sharpMax = 0; showDims(); setMsg('步驟 1：卡片墊在商品底下，從側面對準'); };
-$('again').onclick = () => { $('res').style.display = 'none'; $('redo').onclick(); };
-
-function loop() {
-  if (!running) return;
-  if (vid.readyState >= 2 && vid.videoWidth) process(grab(vid, vid.videoWidth, vid.videoHeight), vid.videoWidth, vid.videoHeight);
-  setTimeout(() => requestAnimationFrame(loop), 90);
-}
+function loop() { if (!running) return; if (vid.readyState >= 2 && vid.videoWidth) process(grab(vid, vid.videoWidth, vid.videoHeight), vid.videoWidth, vid.videoHeight); setTimeout(() => requestAnimationFrame(loop), 90); }
 $('go').onclick = async () => {
   try {
     const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
     vid.srcObject = st; await vid.play();
-    // 盡量請相機持續自動對焦（支援的裝置才有效）
     try { const tk = st.getVideoTracks()[0], cap = tk.getCapabilities ? tk.getCapabilities() : {}; if (cap.focusMode && cap.focusMode.includes('continuous')) await tk.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
-    $('start').style.display = 'none'; running = true; setMsg('步驟 1：卡片墊在商品底下，從側面對準'); showDims(); loop();
-  } catch (e) { $('err').textContent = '打不開鏡頭：請在 Safari 打開這個網址，並允許使用相機。（' + e.name + '）'; }
+    $('start').style.display = 'none'; running = true; reset(); loop();
+  } catch (e) { $('err').textContent = '打不開鏡頭：請用 Safari 打開這個網址，並允許使用相機。（' + e.name + '）'; }
 };
-// 照片模式：同一套流程，一張照片當一幀，連跑 15 次
 function usePhoto(f) {
   const im = new Image();
   im.onload = () => {
-    $('start').style.display = 'none'; running = false; vid.style.display = 'none';
+    $('start').style.display = 'none'; running = false; vid.style.display = 'none'; lastSrc = [im.naturalWidth, im.naturalHeight];
     $('stage').style.background = `center/cover no-repeat url("${im.src}")`;
-    // 同一張照片跑到這一步記下為止（不會跑進下一步）
-    const s0 = step, done0 = !!topRatio; hist = []; track = null; sharpMax = 0; lastSrc = [im.naturalWidth, im.naturalHeight];
-    for (let i = 0; i < 16 && step === s0 && !!topRatio === done0; i++) process(grab(im, im.naturalWidth, im.naturalHeight), im.naturalWidth, im.naturalHeight);
+    track = null; sharpMax = 0; lastMode = null;
+    const before = JSON.stringify(res);
+    for (let i = 0; i < 16 && JSON.stringify(res) === before; i++) process(grab(im, im.naturalWidth, im.naturalHeight), im.naturalWidth, im.naturalHeight);
   };
   im.src = URL.createObjectURL(f);
 }
 $('file').onchange = e => { e.target.files[0] && usePhoto(e.target.files[0]); e.target.value = ''; };
-$('file0').onchange = e => { if (e.target.files[0]) { showDims(); usePhoto(e.target.files[0]); } e.target.value = ''; };
-
+$('file0').onchange = e => { if (e.target.files[0]) { reset(); usePhoto(e.target.files[0]); } e.target.value = ''; };
 function showResult() {
-  const L = side.L, H = side.H, W = side.L * topRatio;
-  $('rt').textContent = `長 ${f1(L)} × 寬 ${f1(W)} × 高 ${f1(H)} mm`;
-  $('sheet').src = LiveMeasure.sheet(L, W, H);
+  const c = combined();
+  $('rt').textContent = `長 ${f1(c.L)} × 寬 ${f1(c.W)} × 高 ${f1(c.H)} mm`;
+  $('sheet').src = LiveMeasure.sheet(c.L, c.W, c.H);
   $('res').style.display = 'block';
 }
 }
