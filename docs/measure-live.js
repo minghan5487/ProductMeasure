@@ -9,9 +9,9 @@ const dist = (d, i, j) => { const a = d[i] - d[j], b = d[i + 1] - d[j + 1], c = 
 const lum = (d, i) => (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
 
 // 從畫面中央長出商品區域
-function grow(img) {
+function grow(img, sp) {
   const { width: W, height: H, data: d } = img, N = W * H;
-  const cx = W >> 1, cy = H >> 1;
+  const cx = Math.max(3, Math.min(W - 4, Math.round(sp ? sp[0] : W / 2))), cy = Math.max(3, Math.min(H - 4, Math.round(sp ? sp[1] : H / 2)));
   // 種子顏色：中央 7×7 的平均
   const seed = [0, 0, 0]; let n = 0;
   for (let y = cy - 3; y <= cy + 3; y++) for (let x = cx - 3; x <= cx + 3; x++) { const i = (y * W + x) * 4; seed[0] += d[i]; seed[1] += d[i + 1]; seed[2] += d[i + 2]; n++; }
@@ -48,6 +48,21 @@ function bbox(mask, W, H) {
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (mask[y * W + x]) { a++; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
   return { x0, x1, y0, y1, a };
 }
+// 追蹤：從上一幀商品的位置附近，找顏色像商品的點當種子
+function findSeed(img, tr) {
+  const { width: W, height: H, data: d } = img;
+  if (!tr) return [W / 2, H / 2];
+  const ok = (x, y) => { if (x < 3 || y < 3 || x >= W - 3 || y >= H - 3) return false; const i = ((y | 0) * W + (x | 0)) * 4; return Math.hypot(d[i] - tr.c[0], d[i + 1] - tr.c[1], d[i + 2] - tr.c[2]) < 40; };
+  if (ok(tr.x, tr.y)) return [tr.x, tr.y];
+  for (let r = 4; r <= 60; r += 4) for (let a = 0; a < 6.283; a += 0.5) { const x = tr.x + r * Math.cos(a), y = tr.y + r * Math.sin(a); if (ok(x, y)) return [x, y]; }
+  return null;
+}
+// 清晰度：商品範圍內相鄰像素的亮度差平均（晃動模糊時會掉很多）
+function sharpness(img, b) {
+  const { width: W, data: d } = img; let s = 0, n = 0;
+  for (let y = b.y0 + 1; y < b.y1; y += 2) for (let x = b.x0 + 1; x < b.x1; x += 2) { const i = (y * W + x) * 4; s += Math.abs(lum(d, i) - lum(d, i + 4)) + Math.abs(lum(d, i) - lum(d, i + W * 4)); n++; }
+  return n ? s / n : 0;
+}
 function check(g) {
   const frac = g.area / (g.W * g.H);
   if (frac < 0.01) return '把圓圈對準商品（商品太小或沒對到）';
@@ -56,8 +71,9 @@ function check(g) {
 }
 
 // ---- 側面：長、高 ----
-function side(img, refMM) {
-  const g = grow(img), e = check(g); if (e) return { error: e };
+function side(img, refMM, tr) {
+  const sp = findSeed(img, tr); if (!sp) return { error: '跟丟了：點一下畫面上的商品', lost: true };
+  const g = grow(img, sp), e = check(g); if (e) return { error: e, lost: !!tr };
   const { W, H } = g, d = img.data, m = open(g.mask, W, H, 5), b = bbox(m, W, H);
   if (b.a < 50) return { error: '把圓圈對準商品' };
   if (b.x0 <= 1 || b.x1 >= W - 2 || b.y0 <= 1 || b.y1 >= H - 2) return { error: '商品要整個在畫面裡，鏡頭拿遠一點' };
@@ -83,19 +99,21 @@ function side(img, refMM) {
     const len = xr - xl;
     if (len > pw * 1.05 && (!best || len > best.len)) best = { x0: xl, x1: xr, y, len };
   }
-  if (!best) return { error: '找不到卡片：卡片要墊在商品底下，兩端露出商品外面', poly: rect(b) };
-  if (best.x0 <= 1 || best.x1 >= W - 2) return { error: '卡片兩端要完整入鏡，鏡頭拿遠一點', poly: rect(b), card: best };
+  const tk = { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, c: g.seed };
+  if (!best) return { error: '找不到卡片：卡片要墊在商品底下，兩端露出商品外面', poly: rect(b), track: tk };
+  if (best.x0 <= 1 || best.x1 >= W - 2) return { error: '卡片兩端要完整入鏡，鏡頭拿遠一點', poly: rect(b), card: best, track: tk };
   // 深度修正：卡片那條線比商品輪廓（商品最寬處在它的中間深度）更靠近鏡頭，看起來偏長 → 商品被算小。
   // 鏡頭距離 Z 由卡片像素長度估計（iPhone 1x 主鏡頭約 26mm 等效焦距），輪廓在卡片後方約 DEPTH_MM。
   const f = 26 / 43.267 * Math.hypot(W, H), Z = f * refMM / best.len;
   const k = refMM / best.len * (1 + DEPTH_MM / Z);
-  return { L: pw * k, H: ph * k, poly: rect(b), card: best, Z };
+  return { L: pw * k, H: ph * k, poly: rect(b), card: best, Z, track: { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, c: g.seed }, sharp: sharpness(img, b) };
 }
 const rect = b => [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]];
 
 // ---- 俯視：長寬比例 ----
-function top(img) {
-  const g = grow(img), e = check(g); if (e) return { error: e };
+function top(img, tr) {
+  const sp = findSeed(img, tr); if (!sp) return { error: '跟丟了：點一下畫面上的商品', lost: true };
+  const g = grow(img, sp), e = check(g); if (e) return { error: e, lost: !!tr };
   const { W, H } = g, m = open(g.mask, W, H, 3), b = bbox(m, W, H);
   if (b.x0 <= 1 || b.x1 >= W - 2 || b.y0 <= 1 || b.y1 >= H - 2) return { error: '商品要整個在畫面裡，鏡頭拿遠一點' };
   const pts = [];
@@ -105,7 +123,8 @@ function top(img) {
   }
   if (pts.length < 20) return { error: '把圓圈對準商品' };
   const r = minRect(hull(pts));
-  return { ratio: Math.min(r.w, r.h) / Math.max(r.w, r.h), poly: r.corners };
+  const cx = r.corners.reduce((a, p) => a + p[0], 0) / 4, cy = r.corners.reduce((a, p) => a + p[1], 0) / 4;
+  return { ratio: Math.min(r.w, r.h) / Math.max(r.w, r.h), poly: r.corners, track: { x: cx, y: cy, c: g.seed }, sharp: sharpness(img, b) };
 }
 
 function hull(pts) {
@@ -147,6 +166,6 @@ function sheet(L, W, H) {
   return c.toDataURL('image/png');
 }
 
-const api = { side, top, sheet };
+const api = { side, top, sheet, grow };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LiveMeasure = api;
 })(typeof self !== 'undefined' ? self : this);

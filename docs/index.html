@@ -67,7 +67,7 @@ video,#ov{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 </div>
 <div id="start">
   <h1>商品尺寸掃描</h1>
-  <p><b>步驟 1</b>：把卡片墊在商品底下（卡片比商品長、兩端露出來），鏡頭和商品同高、從側面對準。<br><b>步驟 2</b>：把商品平放，鏡頭從正上方對準。<br>數字穩定後會自動記下。</p>
+  <p><b>步驟 1</b>：把卡片墊在商品底下（卡片比商品長、兩端露出來），從側面拍到商品。<br><b>步驟 2</b>：把商品平放，從上方拍到商品。<br>商品會被自動追蹤；追錯了就點一下畫面上的商品。拿穩 1～2 秒會自動記下。</p>
   <button id="go">開啟鏡頭</button>
   <label>沒有鏡頭？改用照片<input type="file" accept="image/*" id="file0" hidden></label>
   <p id="err" style="color:#ff8a6a"></p>
@@ -86,7 +86,7 @@ video,#ov{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 const $ = id => document.getElementById(id);
 const vid = $('vid'), ov = $('ov'), octx = ov.getContext('2d');
 const work = document.createElement('canvas'), wctx = work.getContext('2d', { willReadFrequently: true });
-let step = 1, hist = [], side = null, topRatio = null, still = null, running = false;
+let step = 1, hist = [], side = null, topRatio = null, running = false, track = null, sharpMax = 0, lostSince = 0;
 const f1 = v => v.toFixed(1);
 
 function setMsg(t) { $('msg').textContent = t; }
@@ -124,28 +124,55 @@ function draw(det, sw, sh) {
   }
 }
 
-function process(img, sw, sh, src) {
-  const refMM = +$('ref').value;
-  const det = step === 1 ? LiveMeasure.side(img, refMM) : LiveMeasure.top(img);
+function process(img, sw, sh) {
+  const refMM = +$('ref').value, now = performance.now();
+  const det = step === 1 ? LiveMeasure.side(img, refMM, track) : LiveMeasure.top(img, track);
+  if (det && det.track) track = det.track;
   draw(det, sw, sh);
-  if (!det || det.error) { setMsg(det && det.error || '把圓圈對準商品'); hist = []; $('prog').style.width = '0'; return; }
-  hist.push(det); if (hist.length > 20) hist.shift();
-  const key = step === 1 ? 'L' : 'ratio', vals = hist.map(h => h[key]).sort((a, b) => a - b), med = vals[vals.length >> 1];
-  const spread = (vals[vals.length - 1] - vals[0]) / med, prog = Math.min(1, hist.length / 15) * (spread < 0.04 ? 1 : 0.6);
-  $('prog').style.width = prog * 100 + '%';
-  if (step === 1) { $('dL').textContent = f1(det.L); $('dH').textContent = f1(det.H); setMsg('拿穩…正在讀取長和高'); }
-  else { $('dW').textContent = side ? f1(side.L * det.ratio) : '—'; setMsg('拿穩…正在讀取寬'); }
-  if (hist.length >= 15 && spread < 0.04) commit();
+  // 失敗的幀不清掉累積，只有跟丟超過 1.5 秒才放掉追蹤
+  if (!det || det.error) {
+    setMsg(det && det.error || '點一下畫面上的商品');
+    if (det && det.lost) { if (!lostSince) lostSince = now; if (now - lostSince > 1500) { track = null; lostSince = 0; } }
+    return refresh(now);
+  }
+  lostSince = 0;
+  // 晃動模糊的幀跳過
+  sharpMax = Math.max(sharpMax * 0.995, det.sharp || 0);
+  if (det.sharp < sharpMax * 0.82) { setMsg('有點晃，拿穩一點'); return refresh(now); }
+  det.t = now; hist.push(det);
+  if (step === 1) setMsg('追蹤中…拿穩 1～2 秒'); else setMsg('追蹤中…拿穩 1～2 秒');
+  refresh(now);
+}
+// 用最近 2.5 秒的好幀：中位數當讀數，20–80 百分位的差當穩定度
+function refresh(now) {
+  hist = hist.filter(h => now - h.t < 2500);
+  if (!hist.length) { $('prog').style.width = '0'; return; }
+  const key = step === 1 ? 'L' : 'ratio', v = hist.map(h => h[key]).sort((a, b) => a - b), q = p => v[Math.min(v.length - 1, Math.floor(p * v.length))];
+  const med = q(0.5), spread = (q(0.8) - q(0.2)) / med, enough = Math.min(1, hist.length / 8);
+  $('prog').style.width = enough * (spread < 0.05 ? 100 : 60) + '%';
+  if (step === 1) { $('dL').textContent = f1(med); $('dH').textContent = f1(median('H')); }
+  else if (side) $('dW').textContent = f1(side.L * med);
+  if (hist.length >= 8 && spread < 0.05) commit();
 }
 function median(key) { const v = hist.map(h => h[key]).sort((a, b) => a - b); return v[v.length >> 1]; }
 function commit() {
   if (!hist.length) return;
-  if (step === 1) { side = { L: median('L'), H: median('H') }; step = 2; hist = []; try { navigator.vibrate && navigator.vibrate(40); } catch (e) {} setMsg('✓ 長和高記下了。把商品平放，從正上方對準'); }
+  if (step === 1) { side = { L: median('L'), H: median('H') }; step = 2; hist = []; track = null; sharpMax = 0; try { navigator.vibrate && navigator.vibrate(40); } catch (e) {} setMsg('✓ 長和高記下了。把商品平放，從正上方對準'); }
   else { topRatio = median('ratio'); hist = []; showResult(); }
   showDims();
 }
 $('lock').onclick = commit;
-$('redo').onclick = () => { step = 1; side = null; topRatio = null; hist = []; showDims(); setMsg('步驟 1：卡片墊在商品底下，從側面對準'); };
+// 點畫面指定要追蹤的商品
+$('stage').addEventListener('click', e => {
+  const sw = vid.videoWidth || lastSrc[0], sh = vid.videoHeight || lastSrc[1]; if (!sw) return;
+  const vw = ov.clientWidth, vh = ov.clientHeight, s = Math.max(vw / sw, vh / sh), ox = (vw - sw * s) / 2, oy = (vh - sh * s) / 2, k = sw / 360;
+  const x = (e.clientX - ox) / s / k, y = (e.clientY - oy) / s / k;
+  const i = ((Math.round(y) * 360) + Math.round(x)) * 4, d = wctx.getImageData(0, 0, work.width, work.height).data;
+  track = { x, y, c: [d[i], d[i + 1], d[i + 2]] }; hist = []; sharpMax = 0;
+  setMsg('已鎖定這個商品，拿穩');
+});
+let lastSrc = [0, 0];
+$('redo').onclick = () => { step = 1; side = null; topRatio = null; hist = []; track = null; sharpMax = 0; showDims(); setMsg('步驟 1：卡片墊在商品底下，從側面對準'); };
 $('again').onclick = () => { $('res').style.display = 'none'; $('redo').onclick(); };
 
 function loop() {
@@ -157,6 +184,8 @@ $('go').onclick = async () => {
   try {
     const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
     vid.srcObject = st; await vid.play();
+    // 盡量請相機持續自動對焦（支援的裝置才有效）
+    try { const tk = st.getVideoTracks()[0], cap = tk.getCapabilities ? tk.getCapabilities() : {}; if (cap.focusMode && cap.focusMode.includes('continuous')) await tk.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }); } catch (e) {}
     $('start').style.display = 'none'; running = true; setMsg('步驟 1：卡片墊在商品底下，從側面對準'); showDims(); loop();
   } catch (e) { $('err').textContent = '打不開鏡頭：請在 Safari 打開這個網址，並允許使用相機。（' + e.name + '）'; }
 };
@@ -167,7 +196,7 @@ function usePhoto(f) {
     $('start').style.display = 'none'; running = false; vid.style.display = 'none';
     $('stage').style.background = `center/cover no-repeat url("${im.src}")`;
     // 同一張照片跑到這一步記下為止（不會跑進下一步）
-    const s0 = step, done0 = !!topRatio; hist = [];
+    const s0 = step, done0 = !!topRatio; hist = []; track = null; sharpMax = 0; lastSrc = [im.naturalWidth, im.naturalHeight];
     for (let i = 0; i < 16 && step === s0 && !!topRatio === done0; i++) process(grab(im, im.naturalWidth, im.naturalHeight), im.naturalWidth, im.naturalHeight);
   };
   im.src = URL.createObjectURL(f);
