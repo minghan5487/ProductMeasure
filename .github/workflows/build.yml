@@ -1,0 +1,53 @@
+name: 編譯 iPhone App
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安裝 XcodeGen
+        run: brew install xcodegen
+
+      - name: 產生 Xcode 專案
+        run: xcodegen generate
+
+      - name: 編譯（不簽章，之後用 Sideloadly 簽）
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild -project ProductMeasure.xcodeproj -target ProductMeasure \
+            -configuration Release -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|unavailable)|BUILD (SUCCEEDED|FAILED)" || true
+          test -d build/Release-iphoneos/ProductMeasure.app
+
+      - name: 打包成 .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/ProductMeasure.app Payload/
+          zip -qry ProductMeasure.ipa Payload
+          ls -lh ProductMeasure.ipa
+
+      - name: 上傳編譯紀錄
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+
+      - name: 發布下載（Releases）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${{ github.run_number }}" ProductMeasure.ipa \
+            --title "商品尺寸 App 第 ${{ github.run_number }} 版" \
+            --notes "下載 ProductMeasure.ipa，用 Sideloadly 裝進 iPhone。"

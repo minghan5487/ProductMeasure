@@ -1,0 +1,32 @@
+# 給雲端編譯用（GitHub Actions 上用 XcodeGen 產生 Xcode 專案）
+name: ProductMeasure
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  ProductMeasure:
+    type: application
+    platform: iOS
+    sources:
+      - path: ProductMeasure.swiftpm
+        excludes:
+          - Package.swift
+          - README.md
+    info:
+      path: build/Info.plist
+      properties:
+        CFBundleDisplayName: 商品尺寸
+        UILaunchScreen: {}
+        NSCameraUsageDescription: 用相機和 LiDAR 量測商品的長寬高。
+        NSPhotoLibraryAddUsageDescription: 把商品圖和尺寸圖存到相簿。
+        UIRequiredDeviceCapabilities: [arkit]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.productmeasure
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGNING_ALLOWED: "NO"
