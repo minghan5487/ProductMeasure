@@ -117,7 +117,8 @@ function draw(det, sw, sh) {
   octx.setTransform(dpr, 0, 0, dpr, 0, 0); octx.clearRect(0, 0, ov.clientWidth, ov.clientHeight);
   if (!det) return;
   const M = mapper(sw, sh), poly = (pts, col, fill) => { octx.strokeStyle = col; octx.lineWidth = 3; octx.fillStyle = fill; octx.beginPath(); pts.forEach((p, i) => { const q = M(...p); i ? octx.lineTo(...q) : octx.moveTo(...q); }); octx.closePath(); octx.fill(); octx.stroke(); };
-  if (det.poly) poly(det.poly, '#ff7a1a', 'rgba(255,122,26,.12)');
+  // 貼著商品形狀的輪廓（不再是方框）
+  if (det.outline) poly(det.outline, '#ff7a1a', 'rgba(255,122,26,.16)'); else if (det.poly) poly(det.poly, '#ff7a1a', 'rgba(255,122,26,.12)');
   if (det.cardPoly) poly(det.cardPoly, '#3aa0ff', 'rgba(58,160,255,.12)');
   if (det.card) { const a = M(det.card.x0, det.card.y0), b = M(det.card.x1, det.card.y1); octx.strokeStyle = '#3aa0ff'; octx.lineWidth = 5; octx.beginPath(); octx.moveTo(...a); octx.lineTo(...b); octx.stroke(); }
 }

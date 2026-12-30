@@ -104,16 +104,19 @@ function sideCard(img, m, b, r, tk, refMM, W, H) {
     let nx = -uy, ny = ux; if ((A[0] + nx - tk.x) * nx + (A[1] + ny - tk.y) * ny < 0) { nx = -nx; ny = -ny; }
     for (let off = -6; off <= 14; off++) {
       const ax = A[0] + nx * off, ay = A[1] + ny * off;
-      const run = (t0, dir) => { let t = t0, gap = 0, last = null; for (let k = 0; k < 400; k++) { t += dir; const x = ax + ux * t, y = ay + uy * t; if (x < 1 || y < 1 || x > W - 2 || y > H - 2) return { last, edge: true }; if (isLine(x, y, nx, ny)) { last = t; gap = 0; } else if (last !== null && ++gap > 3) break; else if (last === null && Math.abs(t - t0) > 6) break; } return { last, edge: false }; };
+      const run = (t0, dir) => { let t = t0, gap = 0, last = null, hits = 0; for (let k = 0; k < 400; k++) { t += dir; const x = ax + ux * t, y = ay + uy * t; if (x < 1 || y < 1 || x > W - 2 || y > H - 2) return { last, edge: true, hits }; if (isLine(x, y, nx, ny)) { last = t; gap = 0; hits++; } else if (last !== null && ++gap > 3) break; else if (last === null && Math.abs(t - t0) > 6) break; } return { last, edge: false, hits }; };
       const lo = run(1, -1), hi = run(len0 - 1, 1);
       if (lo.last === null || hi.last === null) continue;
       const len = hi.last - lo.last;
-      if (len > len0 * 1.05 && (!best || len > best.len))
+      // 真的卡片：兩端都要明顯伸出商品外（各至少 6%），而且露出來的那段幾乎連續
+      const outL = 1 - lo.last, outR = hi.last - (len0 - 1), cont = (lo.hits + hi.hits) / Math.max(1, outL + outR);
+      if (outL < len0 * 0.06 || outR < len0 * 0.06 || cont < 0.8) continue;
+      if (len > len0 * 1.12 && (!best || len > best.len))
         best = { len, side: len0, off, other: s2 % 2 ? r.w : r.h, edge: lo.edge || hi.edge,
                  x0: ax + ux * lo.last, y0: ay + uy * lo.last, x1: ax + ux * hi.last, y1: ay + uy * hi.last };
     }
   }
-  if (!best) return { error: '找不到卡片。從上面拍：卡片平放在商品旁邊、留一點空隙；從側面拍：卡片墊在商品底下、兩端露出來' };
+  if (!best) return { error: '畫面裡沒有卡片，沒辦法知道實際大小。從上面拍：卡片平放在商品旁邊；從側面拍：卡片墊在商品底下、兩端露出來' };
   if (best.edge) return { error: '卡片兩端要完整入鏡，鏡頭拿遠一點', card: best };
   const f = 26 / 43.267 * Math.hypot(W, H), Z = f * refMM / best.len, k = refMM / best.len * (1 + DEPTH_MM / Z);
   // 商品就坐在卡片上：高 = 卡片那條線到商品另一側的距離（白色商品和卡片黏在一起時也不會算多）
@@ -208,6 +211,20 @@ function flatCard(img, productMask) {
   }
   return best;
 }
+// 沿著商品邊緣的輪廓（從中心往 72 個方向找最外圈的邊），畫出來會貼著商品形狀
+function contour(m, W, H, b) {
+  let sx = 0, sy = 0, n = 0;
+  for (let y = b.y0; y <= b.y1; y += 2) for (let x = b.x0; x <= b.x1; x += 2) if (m[y * W + x]) { sx += x; sy += y; n++; }
+  if (!n) return null;
+  const cx = sx / n, cy = sy / n, R = Math.hypot(b.x1 - b.x0, b.y1 - b.y0), out = [];
+  for (let k = 0; k < 72; k++) {
+    const a = k / 72 * Math.PI * 2, dx = Math.cos(a), dy = Math.sin(a); let last = 0;
+    for (let r = 0; r < R; r += 0.7) { const x = Math.round(cx + dx * r), y = Math.round(cy + dy * r); if (x < 0 || y < 0 || x >= W || y >= H) break; if (m[y * W + x]) last = r; }
+    out.push([cx + dx * (last + .5), cy + dy * (last + .5)]);
+  }
+  // 平滑一下
+  return out.map((p, i) => { const a = out[(i + 71) % 72], c = out[(i + 1) % 72]; return [(a[0] + 2 * p[0] + c[0]) / 4, (a[1] + 2 * p[1] + c[1]) / 4]; });
+}
 function polyArea(p) { let a = 0; for (let i = 0; i < p.length; i++) { const q = p[(i + 1) % p.length]; a += p[i][0] * q[1] - q[0] * p[i][1]; } return Math.abs(a) / 2; }
 
 // 自動判斷：看得到平放的卡片 → 俯視量長寬；看得到卡片側邊那條線 → 側面量長高
@@ -219,17 +236,18 @@ function analyze(img, refMM, tr) {
   if (b.x0 <= 1 || b.x1 >= W - 2 || b.y0 <= 1 || b.y1 >= H - 2) return { error: '商品要整個在畫面裡，鏡頭拿遠一點' };
   const pts = [];
   for (let y = b.y0; y <= b.y1; y++) for (let x = b.x0; x <= b.x1; x++) { const i = y * W + x; if (m[i] && (!m[i - 1] || !m[i + 1] || !m[i - W] || !m[i + W])) pts.push([x + .5, y + .5]); }
-  const pr = minRect(hull(pts)), C = pr.corners;
+  const hl = hull(pts), pr = minRect(hl), C = pr.corners;
   const tk = { x: C.reduce((a, p) => a + p[0], 0) / 4, y: C.reduce((a, p) => a + p[1], 0) / 4, c: g.seed };
   const sharp = sharpness(img, b), f = 26 / 43.267 * Math.hypot(W, H);
+  const outline = contour(m, W, H, b);
   const card = flatCard(img, m);
   if (card) {
     const k = refMM / card.long, Z = f * refMM / card.long;
-    return { mode: 'top', L: Math.max(pr.w, pr.h) * k, W: Math.min(pr.w, pr.h) * k, Z, poly: C, cardPoly: card.r.corners, track: tk, sharp };
+    return { mode: 'top', L: Math.max(pr.w, pr.h) * k, W: Math.min(pr.w, pr.h) * k, Z, poly: C, outline, cardPoly: card.r.corners, track: tk, sharp };
   }
   const sd = sideCard(img, m, b, pr, tk, refMM, W, H);
-  if (sd.error) return Object.assign(sd, { poly: C, track: tk });
-  return Object.assign(sd, { mode: 'side', poly: C, track: tk, sharp });
+  if (sd.error) return Object.assign(sd, { poly: C, outline, track: tk });
+  return Object.assign(sd, { mode: 'side', poly: C, outline, track: tk, sharp });
 }
 
 const api = { analyze, side, top, sheet, grow };
