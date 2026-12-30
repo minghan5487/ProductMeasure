@@ -43,6 +43,7 @@ final class ARController: NSObject, ARSessionDelegate {
     private var lastTime: TimeInterval = 0
     private var resetPending = false
     private let boxNode = SCNNode()
+    private let cloudNode = SCNNode()   // 貼著商品表面的點
     private var wasStable = false
     private let haptic = UINotificationFeedbackGenerator()
 
@@ -52,6 +53,7 @@ final class ARController: NSObject, ARSessionDelegate {
         view.automaticallyUpdatesLighting = true
         view.session.delegate = self
         view.scene.rootNode.addChildNode(boxNode)
+        view.scene.rootNode.addChildNode(cloudNode)
         model.controller = self
     }
 
@@ -72,6 +74,7 @@ final class ARController: NSObject, ARSessionDelegate {
     func reset() {
         resetPending = true
         boxNode.childNodes.forEach { $0.removeFromParentNode() }
+        cloudNode.geometry = nil
         model.box = nil
         model.state = .aimAtProduct
         wasStable = false
@@ -121,18 +124,13 @@ final class ARController: NSObject, ARSessionDelegate {
 
     private func updateBoxNode(_ box: BoxResult?, stable: Bool) {
         boxNode.childNodes.forEach { $0.removeFromParentNode() }
-        guard let b = box else { return }
+        guard let b = box else { cloudNode.geometry = nil; return }
         boxNode.simdPosition = b.center
         boxNode.simdEulerAngles = SIMD3(0, -b.angle, 0)
         let color = stable ? UIColor.systemGreen : UIColor.orange
-
-        let fill = SCNBox(width: CGFloat(b.length), height: CGFloat(b.height), length: CGFloat(b.width), chamferRadius: 0)
-        let m = SCNMaterial()
-        m.diffuse.contents = color.withAlphaComponent(0.12)
-        m.isDoubleSided = true
-        m.lightingModel = .constant
-        fill.materials = [m]
-        boxNode.addChildNode(SCNNode(geometry: fill))
+        // 主角：貼著商品形狀的點雲；外接盒只畫成淡淡的細線當參考
+        updateCloud(b.points, color: color)
+        let lineColor = color.withAlphaComponent(0.45)
 
         let hx = b.length / 2, hy = b.height / 2, hz = b.width / 2
         let corners: [SIMD3<Float>] = [
@@ -141,13 +139,30 @@ final class ARController: NSObject, ARSessionDelegate {
         ]
         let edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
         for (a, c) in edges {
-            boxNode.addChildNode(lineNode(corners[a], corners[c], color: color))
+            boxNode.addChildNode(lineNode(corners[a], corners[c], color: lineColor))
         }
+    }
+
+    private func updateCloud(_ pts: [SIMD3<Float>], color: UIColor) {
+        guard !pts.isEmpty else { cloudNode.geometry = nil; return }
+        let verts = pts.map { SCNVector3($0.x, $0.y, $0.z) }
+        let src = SCNGeometrySource(vertices: verts)
+        let idx: [Int32] = Array(0..<Int32(verts.count))
+        let el = SCNGeometryElement(indices: idx, primitiveType: .point)
+        el.pointSize = 6
+        el.minimumPointScreenSpaceRadius = 2
+        el.maximumPointScreenSpaceRadius = 5
+        let g = SCNGeometry(sources: [src], elements: [el])
+        let m = SCNMaterial()
+        m.diffuse.contents = color
+        m.lightingModel = .constant
+        g.materials = [m]
+        cloudNode.geometry = g
     }
 
     private func lineNode(_ a: SIMD3<Float>, _ b: SIMD3<Float>, color: UIColor) -> SCNNode {
         let len = simd_distance(a, b)
-        let cyl = SCNCylinder(radius: 0.0012, height: CGFloat(len))
+        let cyl = SCNCylinder(radius: 0.0006, height: CGFloat(len))
         let m = SCNMaterial()
         m.diffuse.contents = color
         m.lightingModel = .constant

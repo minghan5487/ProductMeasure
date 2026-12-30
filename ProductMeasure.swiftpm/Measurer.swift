@@ -21,6 +21,7 @@ struct BoxResult: Equatable {
     var width: Float            // 公尺，沿盒子本地 z
     var height: Float           // 公尺
     var voxelCount: Int
+    var points: [SIMD3<Float>] = []   // 商品表面的點（世界座標），用來畫出貼合形狀的輪廓
 }
 
 enum MeasureState: Equatable {
@@ -281,10 +282,13 @@ final class Measurer {
         ys.sort()
         let height = pct(ys, 0.98) - planeY
 
+        // 取最多 2500 個點拿來顯示形狀
+        let step = max(1, good.count / 2500)
+        let shape = stride(from: 0, to: good.count, by: step).map { good[$0] }
         return BoxResult(center: SIMD3(cxz.x, planeY + height / 2, cxz.y),
                          angle: rect.angle,
                          length: u1 - u0, width: w1 - w0, height: height,
-                         voxelCount: good.count)
+                         voxelCount: good.count, points: shape)
     }
 }
 
