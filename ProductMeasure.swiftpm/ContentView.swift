@@ -1,4 +1,5 @@
 import SwiftUI
+import SceneKit
 import UIKit
 
 struct ContentView: View {
@@ -57,7 +58,7 @@ struct QuickMeasureView: View {
                 }
             } else {
                 ARMeasureView(model: model).ignoresSafeArea()
-                Reticle(active: model.box != nil)
+                if model.box == nil { Reticle(active: false) }
                 VStack {
                     HStack {
                         Button(action: onClose) { Image(systemName: "chevron.left").font(.headline).padding(12).background(.ultraThinMaterial, in: Circle()) }
@@ -80,8 +81,8 @@ private struct Reticle: View {
     let active: Bool
     var body: some View {
         ZStack {
-            Circle().stroke(.white.opacity(0.9), lineWidth: 2).frame(width: 28, height: 28)
-            Circle().fill(active ? Color.orange : .white).frame(width: 6, height: 6)
+            Circle().stroke(.white.opacity(0.7), lineWidth: 1.5).frame(width: 18, height: 18)
+            Circle().fill(active ? Color.orange : .white).frame(width: 4, height: 4)
         }
         .shadow(radius: 2)
         .allowsHitTesting(false)
@@ -185,6 +186,12 @@ struct ResultView: View {
                         .font(.title2.bold())
                     Text("LiDAR 的誤差大約幾公釐，要精準到 1mm 請用尺複核。")
                         .font(.footnote).foregroundStyle(.secondary)
+                    if !result.shapePoints.isEmpty {
+                        PointCloudView(points: result.shapePoints, colors: result.shapeColors)
+                            .frame(height: 340)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                        Text("用手指轉動、縮放，看商品的 3D 形狀").font(.footnote).foregroundStyle(.secondary)
+                    }
                     ForEach(Array(images.enumerated()), id: \.offset) { _, img in
                         Image(uiImage: img)
                             .resizable().scaledToFit()
@@ -213,4 +220,50 @@ struct ResultView: View {
             }
         }
     }
+}
+
+
+/// 結果頁的 3D 點雲（每個點是商品真實的顏色），可以用手指轉
+struct PointCloudView: UIViewRepresentable {
+    let points: [SIMD3<Float>]
+    let colors: [SIMD3<UInt8>]
+
+    func makeUIView(context: Context) -> SCNView {
+        let v = SCNView()
+        let scene = SCNScene()
+        let verts = points.map { SCNVector3($0.x, $0.y, $0.z) }
+        var cols: [Float] = []
+        cols.reserveCapacity(points.count * 3)
+        for i in points.indices {
+            let c = colors.indices.contains(i) ? colors[i] : SIMD3(150, 150, 150)
+            cols.append(Float(c.x) / 255); cols.append(Float(c.y) / 255); cols.append(Float(c.z) / 255)
+        }
+        let vsrc = SCNGeometrySource(vertices: verts)
+        let cdata = cols.withUnsafeBufferPointer { Data(buffer: $0) }
+        let csrc = SCNGeometrySource(data: cdata, semantic: .color, vectorCount: points.count,
+                                     usesFloatComponents: true, componentsPerVector: 3,
+                                     bytesPerComponent: MemoryLayout<Float>.size, dataOffset: 0,
+                                     dataStride: MemoryLayout<Float>.size * 3)
+        let el = SCNGeometryElement(indices: Array(0..<Int32(points.count)), primitiveType: .point)
+        el.pointSize = 8
+        el.minimumPointScreenSpaceRadius = 3
+        el.maximumPointScreenSpaceRadius = 7
+        let g = SCNGeometry(sources: [vsrc, csrc], elements: [el])
+        let m = SCNMaterial(); m.lightingModel = .constant
+        g.materials = [m]
+        scene.rootNode.addChildNode(SCNNode(geometry: g))
+        // 相機放在斜上方看向商品中心
+        let maxY = points.map { $0.y }.max() ?? 0.05
+        let span = max(0.05, (points.map { abs($0.x) }.max() ?? 0.05) * 2)
+        let cam = SCNNode(); cam.camera = SCNCamera(); cam.camera?.zNear = 0.001
+        cam.position = SCNVector3(0, Float(maxY) + Float(span) * 0.9, Float(span) * 1.4)
+        cam.look(at: SCNVector3(0, maxY / 2, 0))
+        scene.rootNode.addChildNode(cam)
+        v.scene = scene
+        v.pointOfView = cam
+        v.allowsCameraControl = true
+        v.backgroundColor = UIColor(white: 0.12, alpha: 1)
+        return v
+    }
+    func updateUIView(_ uiView: SCNView, context: Context) {}
 }

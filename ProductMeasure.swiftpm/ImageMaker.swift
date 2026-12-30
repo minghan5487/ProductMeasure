@@ -81,4 +81,72 @@ enum ImageMaker {
             ("單位：mm　LiDAR 自動量測，外接盒尺寸" as NSString).draw(at: CGPoint(x: 80, y: size.height - 80), withAttributes: note)
         }
     }
+
+    /// 尺寸圖（真實形狀）：用 LiDAR 點雲畫出商品的俯視、側視輪廓，顏色取自相機
+    /// points：商品座標（公尺），x 沿長、z 沿寬、y 從桌面往上
+    static func shapeSheet(points: [SIMD3<Float>], colors: [SIMD3<UInt8>], L: Int, W: Int, H: Int) -> UIImage {
+        let size = CGSize(width: 1500, height: 1700)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            let c = ctx.cgContext
+            UIColor.white.setFill(); c.fill(CGRect(origin: .zero, size: size))
+            let title: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 64, weight: .bold), .foregroundColor: UIColor.black]
+            let sub: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 46, weight: .medium), .foregroundColor: UIColor.darkGray]
+            let cap: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 34, weight: .semibold), .foregroundColor: UIColor.gray]
+            ("商品尺寸" as NSString).draw(at: CGPoint(x: 80, y: 60), withAttributes: title)
+            ("長 \(L) × 寬 \(W) × 高 \(H) mm" as NSString).draw(at: CGPoint(x: 80, y: 150), withAttributes: sub)
+            guard !points.isEmpty else { return }
+
+            let Lm = CGFloat(max(L, 1)), Wm = CGFloat(max(W, 1)), Hm = CGFloat(max(H, 1))
+            let k = min(1100 / Lm, 560 / Wm, 420 / Hm)          // 每 mm 幾像素（兩個視圖同比例）
+            let dot = max(4, 4.5 * k)                            // 每個點畫成的圓點大小（約 4.5mm）
+            let orange = UIColor(red: 1, green: 0.31, blue: 0, alpha: 1)
+            let idx = Array(points.indices)
+
+            func drawView(origin: CGPoint, project: (SIMD3<Float>) -> CGPoint, order: [Int]) {
+                for i in order {
+                    let q = project(points[i]), col = colors.indices.contains(i) ? colors[i] : SIMD3(150, 150, 150)
+                    c.setFillColor(UIColor(red: CGFloat(col.x) / 255, green: CGFloat(col.y) / 255, blue: CGFloat(col.z) / 255, alpha: 1).cgColor)
+                    c.fillEllipse(in: CGRect(x: origin.x + q.x - dot / 2, y: origin.y + q.y - dot / 2, width: dot, height: dot))
+                }
+            }
+            func arrow(_ a: CGPoint, _ b: CGPoint, _ text: String, offset: CGPoint) {
+                c.setStrokeColor(orange.cgColor); c.setLineWidth(4)
+                c.beginPath(); c.move(to: a); c.addLine(to: b); c.strokePath()
+                let ang = atan2(b.y - a.y, b.x - a.x)
+                for (p, sgn) in [(a, CGFloat(1)), (b, CGFloat(-1))] {
+                    c.beginPath(); c.move(to: p)
+                    c.addLine(to: CGPoint(x: p.x + sgn * 18 * cos(ang - 0.4), y: p.y + sgn * 18 * sin(ang - 0.4)))
+                    c.addLine(to: CGPoint(x: p.x + sgn * 18 * cos(ang + 0.4), y: p.y + sgn * 18 * sin(ang + 0.4)))
+                    c.closePath(); c.setFillColor(orange.cgColor); c.fillPath()
+                }
+                let at: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 42, weight: .bold), .foregroundColor: orange]
+                let str = text as NSString, sz = str.size(withAttributes: at)
+                str.draw(at: CGPoint(x: (a.x + b.x) / 2 - sz.width / 2 + offset.x, y: (a.y + b.y) / 2 - sz.height / 2 + offset.y), withAttributes: at)
+            }
+
+            // 俯視（從上往下看）：x→右，z→下；高的點後畫，蓋在上面
+            ("俯視" as NSString).draw(at: CGPoint(x: 80, y: 250), withAttributes: cap)
+            let topO = CGPoint(x: 750, y: 310 + Wm * k / 2 + 20)
+            drawView(origin: topO, project: { p in CGPoint(x: CGFloat(p.x) * 1000 * k, y: CGFloat(p.z) * 1000 * k) },
+                     order: idx.sorted { points[$0].y < points[$1].y })
+            let tl = CGPoint(x: topO.x - Lm * k / 2, y: topO.y - Wm * k / 2), br = CGPoint(x: topO.x + Lm * k / 2, y: topO.y + Wm * k / 2)
+            arrow(CGPoint(x: tl.x, y: br.y + 50), CGPoint(x: br.x, y: br.y + 50), "長 \(L)", offset: CGPoint(x: 0, y: 34))
+            arrow(CGPoint(x: tl.x - 50, y: tl.y), CGPoint(x: tl.x - 50, y: br.y), "寬 \(W)", offset: CGPoint(x: -70, y: 0))
+
+            // 側視（從正面看）：x→右，y→上；靠近觀看者（z 小）的點後畫
+            let sideTop = br.y + 170
+            ("側視" as NSString).draw(at: CGPoint(x: 80, y: sideTop - 40), withAttributes: cap)
+            let sideO = CGPoint(x: 750, y: sideTop + Hm * k + 20)      // 桌面那條線
+            drawView(origin: sideO, project: { p in CGPoint(x: CGFloat(p.x) * 1000 * k, y: -CGFloat(p.y) * 1000 * k) },
+                     order: idx.sorted { points[$0].z > points[$1].z })
+            c.setStrokeColor(UIColor.lightGray.cgColor); c.setLineWidth(2)
+            c.beginPath(); c.move(to: CGPoint(x: 120, y: sideO.y)); c.addLine(to: CGPoint(x: 1380, y: sideO.y)); c.strokePath()
+            arrow(CGPoint(x: sideO.x - Lm * k / 2 - 50, y: sideO.y), CGPoint(x: sideO.x - Lm * k / 2 - 50, y: sideO.y - Hm * k), "高 \(H)", offset: CGPoint(x: -70, y: 0))
+
+            let note: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 30), .foregroundColor: UIColor.gray]
+            ("單位：mm　形狀與顏色來自 LiDAR 點雲，尺寸為外接盒" as NSString).draw(at: CGPoint(x: 80, y: size.height - 70), withAttributes: note)
+        }
+    }
 }

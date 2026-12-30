@@ -11,6 +11,7 @@ struct DepthSample {
     var transform: simd_float4x4                     // 相機 → 世界
     var planeHeights: [SIMD3<Float>]                 // 水平面錨點的位置（世界座標）
     var time: TimeInterval
+    var rgb: [UInt8] = []       // 每個深度像素對應的相機顏色（r,g,b），用來替點上色
 }
 
 /// 商品的外接盒（世界座標，y 朝上）
@@ -22,6 +23,7 @@ struct BoxResult: Equatable {
     var height: Float           // 公尺
     var voxelCount: Int
     var points: [SIMD3<Float>] = []   // 商品表面的點（世界座標），用來畫出貼合形狀的輪廓
+    var colors: [SIMD3<UInt8>] = []   // 每個點的真實顏色
 }
 
 enum MeasureState: Equatable {
@@ -34,7 +36,8 @@ enum MeasureState: Equatable {
 /// 自動量測：把每一幀的 LiDAR 深度點投到世界座標，切出桌面上的商品，累積成體素，算出外接盒。
 final class Measurer {
     let voxel: Float = 0.004            // 4mm 體素
-    private var voxels: [Int64: UInt16] = [:]
+    private struct Vox { var n: UInt16 = 0; var r: UInt32 = 0; var g: UInt32 = 0; var b: UInt32 = 0 }
+    private var voxels: [Int64: Vox] = [:]
     private(set) var planeY: Float?
     private var productXZ: SIMD2<Float>?
     private var startTime: TimeInterval?
@@ -101,7 +104,8 @@ final class Measurer {
 
         // 4. 取出桌面上方、準心附近的高信心點
         var pts: [SIMD3<Float>] = []
-        pts.reserveCapacity(8000)
+        var pix: [Int] = []
+        pts.reserveCapacity(8000); pix.reserveCapacity(8000)
         let p0xz = SIMD2(p0.x, p0.z)
         for v in stride(from: 0, to: s.h, by: 1) {
             for u in stride(from: 0, to: s.w, by: 1) {
@@ -113,7 +117,7 @@ final class Measurer {
                 let hgt = p.y - py
                 guard hgt > 0.012, hgt < 0.8 else { continue }
                 guard simd_distance(SIMD2(p.x, p.z), p0xz) < 0.35 else { continue }
-                pts.append(p)
+                pts.append(p); pix.append(i)
             }
         }
         if pts.count < 30 { return (lastBox == nil ? MeasureState.aimAtProduct : stateFromHistory(s.time), lastBox) }
@@ -122,13 +126,18 @@ final class Measurer {
         let product = connectedCluster(pts, seed: p0xz, cell: 0.006)
         if product.count < 30 { return (.aimAtProduct, lastBox) }
 
-        // 6. 累積到體素
-        for p in product {
-            let k = key(p)
-            let c = voxels[k] ?? 0
-            if c < 60000 { voxels[k] = c + 1 }
+        // 6. 累積到體素（連同顏色）
+        let hasRGB = s.rgb.count == s.w * s.h * 3
+        for idx in product {
+            let k = key(pts[idx])
+            var v = voxels[k] ?? Vox()
+            if v.n < 60000 {
+                v.n += 1
+                if hasRGB { let q = pix[idx] * 3; v.r += UInt32(s.rgb[q]); v.g += UInt32(s.rgb[q + 1]); v.b += UInt32(s.rgb[q + 2]) }
+                voxels[k] = v
+            }
         }
-        if voxels.count > 250_000 { voxels = voxels.filter { $0.value >= 3 } }
+        if voxels.count > 250_000 { voxels = voxels.filter { $0.value.n >= 3 } }
         if startTime == nil { startTime = s.time }
         frames += 1
         // 每兩幀算一次外接盒就夠了
@@ -139,21 +148,21 @@ final class Measurer {
         lastBox = box
         productXZ = SIMD2(box.center.x, box.center.z)
         history.append((s.time, box))
-        history.removeAll { s.time - $0.0 > 2.0 }
+        history.removeAll { s.time - $0.0 > 2.5 }
         return (stateFromHistory(s.time), box)
     }
 
     private func stateFromHistory(_ t: TimeInterval) -> MeasureState {
         guard let st = startTime else { return .aimAtProduct }
         let elapsed = Float(t - st)
-        guard let first = history.first, t - first.0 >= 1.5, elapsed >= 3 else {
-            return .scanning(progress: min(0.95, elapsed / 3))
+        guard let first = history.first, t - first.0 >= 2.2, elapsed >= 5, history.count >= 12 else {
+            return .scanning(progress: min(0.95, elapsed / 5))
         }
         func range(_ f: (BoxResult) -> Float) -> Float {
             let vals = history.map { f($0.1) }
             return (vals.max() ?? 0) - (vals.min() ?? 0)
         }
-        let stable = range { $0.length } < 0.006 && range { $0.width } < 0.006 && range { $0.height } < 0.006
+        let stable = range { $0.length } < 0.004 && range { $0.width } < 0.004 && range { $0.height } < 0.004
         return stable ? .stable : .scanning(progress: 0.95)
     }
 
@@ -215,7 +224,7 @@ final class Measurer {
     }
 
     /// XZ 平面上的網格連通區塊，取包含（或最接近）種子點的那一團
-    private func connectedCluster(_ pts: [SIMD3<Float>], seed: SIMD2<Float>, cell: Float) -> [SIMD3<Float>] {
+    private func connectedCluster(_ pts: [SIMD3<Float>], seed: SIMD2<Float>, cell: Float) -> [Int] {
         func ck(_ x: Float, _ z: Float) -> SIMD2<Int32> { SIMD2(Int32((x / cell).rounded(.down)), Int32((z / cell).rounded(.down))) }
         var cells: [SIMD2<Int32>: [Int]] = [:]
         for (i, p) in pts.enumerated() { cells[ck(p.x, p.z), default: []].append(i) }
@@ -234,9 +243,9 @@ final class Measurer {
         guard let s0 = start else { return [] }
         var seen: Set<SIMD2<Int32>> = [s0]
         var queue = [s0]
-        var out: [SIMD3<Float>] = []
+        var out: [Int] = []
         while let c = queue.popLast() {
-            for i in cells[c] ?? [] { out.append(pts[i]) }
+            for i in cells[c] ?? [] { out.append(i) }
             for dx: Int32 in -1...1 {
                 for dz: Int32 in -1...1 where dx != 0 || dz != 0 {
                     let n = SIMD2(c.x + dx, c.y + dz)
@@ -250,10 +259,15 @@ final class Measurer {
     private func computeBox(planeY: Float) -> BoxResult? {
         // 被看到至少兩次的體素才算（去掉 LiDAR 邊緣的飛點）
         var good: [SIMD3<Float>] = []
-        let minHits = UInt16(max(2, min(40, Int(Float(frames) * 0.15))))
-        for (k, c) in voxels where c >= minHits {
+        var goodCol: [SIMD3<UInt8>] = []
+        let minHits = UInt16(max(3, min(60, Int(Float(frames) * 0.2))))
+        for (k, v) in voxels where v.n >= minHits {
             let p = center(of: k)
-            if p.y - planeY > 0.008 { good.append(p) }
+            if p.y - planeY > 0.008 {
+                good.append(p)
+                let n = UInt32(v.n)
+                goodCol.append(v.r == 0 && v.g == 0 && v.b == 0 ? SIMD3(160, 160, 160) : SIMD3(UInt8(min(255, v.r / n)), UInt8(min(255, v.g / n)), UInt8(min(255, v.b / n))))
+            }
         }
         guard good.count >= 40 else { return nil }
 
@@ -283,12 +297,13 @@ final class Measurer {
         let height = pct(ys, 0.98) - planeY
 
         // 取最多 2500 個點拿來顯示形狀
-        let step = max(1, good.count / 2500)
-        let shape = stride(from: 0, to: good.count, by: step).map { good[$0] }
+        let step = max(1, good.count / 6000)
+        let idxs = Array(stride(from: 0, to: good.count, by: step))
+        let shape = idxs.map { good[$0] }, shapeCol = idxs.map { goodCol[$0] }
         return BoxResult(center: SIMD3(cxz.x, planeY + height / 2, cxz.y),
                          angle: rect.angle,
                          length: u1 - u0, width: w1 - w0, height: height,
-                         voxelCount: good.count, points: shape)
+                         voxelCount: good.count, points: shape, colors: shapeCol)
     }
 }
 

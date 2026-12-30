@@ -12,7 +12,9 @@ struct CaptureResult: Identifiable {
     let photo: UIImage          // 原始照片
     let arSnapshot: UIImage     // 帶 3D 框的畫面
     var cutout: UIImage?        // 白底去背商品圖
-    var sheet: UIImage?         // 尺寸圖
+    var sheet: UIImage?         // 尺寸圖（俯視、側視的真實輪廓）
+    var shapePoints: [SIMD3<Float>] = []   // 商品座標：x 沿長、z 沿寬、y 離桌面高（公尺）
+    var shapeColors: [SIMD3<UInt8>] = []
 }
 
 /// 畫面狀態（只在主執行緒修改）
@@ -91,6 +93,7 @@ final class ARController: NSObject, ARSessionDelegate {
 
         let (depth, w, h) = copyFloat(depthData.depthMap)
         let conf = copyUInt8(confMap)
+        let rgb = sampleRGB(frame.capturedImage, w: w, h: h)
         let K = frame.camera.intrinsics
         let res = frame.camera.imageResolution
         let sx = Float(w) / Float(res.width), sy = Float(h) / Float(res.height)
@@ -99,7 +102,8 @@ final class ARController: NSObject, ARSessionDelegate {
             .map { a -> SIMD3<Float> in let t = a.transform.columns.3; return SIMD3(t.x, t.y, t.z) }
         let sample = DepthSample(depth: depth, conf: conf, w: w, h: h,
                                  fx: K[0][0] * sx, fy: K[1][1] * sy, cx: K[2][0] * sx, cy: K[2][1] * sy,
-                                 transform: frame.camera.transform, planeHeights: planes, time: frame.timestamp)
+                                 transform: frame.camera.transform, planeHeights: planes, time: frame.timestamp,
+                                 rgb: rgb)
         let doReset = resetPending
         resetPending = false
 
@@ -195,20 +199,57 @@ final class ARController: NSObject, ARSessionDelegate {
         let L = Int((max(box.length, box.width) * 1000).rounded())
         let W = Int((min(box.length, box.width) * 1000).rounded())
         let H = Int((box.height * 1000).rounded())
+        // 把點換成商品自己的座標：x 沿長邊、z 沿寬邊、y 從桌面往上
+        let planeY = box.center.y - box.height / 2
+        let ca = cos(box.angle), sa = sin(box.angle), swap = box.length < box.width
+        let local: [SIMD3<Float>] = box.points.map { p in
+            let dx = p.x - box.center.x, dz = p.z - box.center.z
+            let u = dx * ca + dz * sa, w = -dx * sa + dz * ca
+            return swap ? SIMD3(w, p.y - planeY, u) : SIMD3(u, p.y - planeY, w)
+        }
+        let cols = box.colors
         DispatchQueue.global(qos: .userInitiated).async {
             let cutout = ImageMaker.whiteBackgroundCutout(from: ci, context: ctx)
-            let sheet = ImageMaker.dimensionSheet(product: cutout ?? photo, L: L, W: W, H: H)
-            let result = CaptureResult(lengthMM: L, widthMM: W, heightMM: H, photo: photo,
+            let sheet = ImageMaker.shapeSheet(points: local, colors: cols, L: L, W: W, H: H)
+            var result = CaptureResult(lengthMM: L, widthMM: W, heightMM: H, photo: photo,
                                        arSnapshot: snapshot, cutout: cutout, sheet: sheet)
+            result.shapePoints = local
+            result.shapeColors = cols
+            let done = result
             DispatchQueue.main.async {
                 self.model.busy = false
-                self.model.result = result
+                self.model.result = done
             }
         }
     }
 }
 
 // MARK: - 複製 CVPixelBuffer
+
+/// 在相機畫面（YCbCr）上，取每個深度像素對應位置的顏色
+private func sampleRGB(_ pb: CVPixelBuffer, w: Int, h: Int) -> [UInt8] {
+    guard CVPixelBufferGetPlaneCount(pb) >= 2 else { return [] }
+    CVPixelBufferLockBaseAddress(pb, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+    guard let yBase = CVPixelBufferGetBaseAddressOfPlane(pb, 0), let cBase = CVPixelBufferGetBaseAddressOfPlane(pb, 1) else { return [] }
+    let iw = CVPixelBufferGetWidthOfPlane(pb, 0), ih = CVPixelBufferGetHeightOfPlane(pb, 0)
+    let yStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0), cStride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1)
+    let yp = yBase.assumingMemoryBound(to: UInt8.self), cp = cBase.assumingMemoryBound(to: UInt8.self)
+    var out = [UInt8](repeating: 0, count: w * h * 3)
+    for v in 0..<h {
+        let iy = min(ih - 1, Int((Float(v) + 0.5) * Float(ih) / Float(h)))
+        for u in 0..<w {
+            let ix = min(iw - 1, Int((Float(u) + 0.5) * Float(iw) / Float(w)))
+            let Y = Float(yp[iy * yStride + ix])
+            let ci = (iy / 2) * cStride + (ix / 2) * 2
+            let cb = Float(cp[ci]) - 128, cr = Float(cp[ci + 1]) - 128
+            let r = Y + 1.402 * cr, g = Y - 0.344136 * cb - 0.714136 * cr, b = Y + 1.772 * cb
+            let o = (v * w + u) * 3
+            out[o] = UInt8(max(0, min(255, r))); out[o + 1] = UInt8(max(0, min(255, g))); out[o + 2] = UInt8(max(0, min(255, b)))
+        }
+    }
+    return out
+}
 
 private func copyFloat(_ pb: CVPixelBuffer) -> ([Float], Int, Int) {
     CVPixelBufferLockBaseAddress(pb, .readOnly)
