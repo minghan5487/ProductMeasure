@@ -29,6 +29,12 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|unavailable)|BUILD (SUCCEEDED|FAILED)" || true
           test -d build/Release-iphoneos/ProductMeasure.app
+          ls -la build/Release-iphoneos/ProductMeasure.app
+          # 確認真的有編進程式（空殼 App 只有幾十 KB）
+          SIZE=$(stat -f%z build/Release-iphoneos/ProductMeasure.app/ProductMeasure)
+          echo "執行檔大小：$SIZE bytes"
+          test "$SIZE" -gt 150000
+          grep -c "SwiftCompile\|CompileSwift" build.log || true
 
       - name: 打包成 .ipa
         run: |

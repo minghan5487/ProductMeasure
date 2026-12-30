@@ -9,10 +9,11 @@ targets:
     type: application
     platform: iOS
     sources:
-      - path: ProductMeasure.swiftpm
-        excludes:
-          - Package.swift
-          - README.md
+      - path: ProductMeasure.swiftpm/App.swift
+      - path: ProductMeasure.swiftpm/ContentView.swift
+      - path: ProductMeasure.swiftpm/MeasureModel.swift
+      - path: ProductMeasure.swiftpm/Measurer.swift
+      - path: ProductMeasure.swiftpm/ImageMaker.swift
     info:
       path: build/Info.plist
       properties:
