@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>商品尺寸掃描（鏡頭版）</title>
+<style>
+:root{color-scheme:dark;--acc:#ff7a1a;--ok:#34c759;--ref:#3aa0ff;--glass:rgba(24,24,26,.66)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#000;color:#fff;font:16px/1.4 -apple-system,"PingFang TC","Noto Sans TC",system-ui,sans-serif;overflow:hidden}
+button,select{font:inherit;color:inherit}
+#stage{position:fixed;inset:0}
+video,#ov{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#ov{pointer-events:none}
+.top{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top) + 10px) 12px 0;display:flex;flex-direction:column;align-items:center;gap:8px;pointer-events:none}
+.steps{display:flex;gap:6px}
+.steps span{font-size:13px;padding:4px 10px;border-radius:999px;background:var(--glass);color:#bbb}
+.steps span.on{background:var(--acc);color:#fff}
+.steps span.done{background:var(--ok);color:#fff}
+.pill{background:var(--glass);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);padding:10px 16px;border-radius:16px;font-weight:600;font-size:15px;text-align:center;max-width:100%}
+.ret{position:fixed;left:50%;top:50%;width:30px;height:30px;margin:-15px 0 0 -15px;border:2px solid #fff;border-radius:50%;pointer-events:none;box-shadow:0 0 4px #000}
+.panel{position:fixed;left:10px;right:10px;bottom:calc(env(safe-area-inset-bottom) + 10px);background:var(--glass);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);border-radius:22px;padding:14px}
+.dims{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));text-align:center}
+.dims small{display:block;color:#aaa;font-size:12px}
+.dims b{font:700 32px/1.1 ui-rounded,-apple-system,sans-serif;font-variant-numeric:tabular-nums}
+.dims b.lock{color:var(--ok)}
+.bar{height:5px;background:rgba(255,255,255,.16);border-radius:3px;margin:10px 0 12px;overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .15s}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+.btns button,.btns label{flex:1;min-height:48px;border-radius:14px;border:0;font-weight:700;font-size:16px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.14);cursor:pointer}
+.btns .pri{background:var(--acc)}
+.cfg{display:flex;gap:8px;align-items:center;justify-content:center;margin-top:10px;font-size:13px;color:#bbb}
+.cfg select{background:rgba(255,255,255,.12);border:0;border-radius:8px;padding:6px 8px;font-size:14px}
+#start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;background:#111;z-index:5}
+#start h1{font-size:28px;margin:0}
+#start p{color:#bbb;margin:0;max-width:420px}
+#start button{min-height:54px;padding:0 28px;border-radius:16px;border:0;background:var(--acc);font-weight:700;font-size:18px}
+#start label{color:var(--ref);text-decoration:underline;cursor:pointer;font-size:15px}
+#res{position:fixed;inset:0;background:#1c1c1e;display:none;overflow-y:auto;padding:calc(env(safe-area-inset-top) + 16px) 16px calc(env(safe-area-inset-bottom) + 24px);z-index:6}
+#res h2{font-size:26px;margin:0 0 6px}
+#res p{color:#aaa;font-size:14px}
+#res img{width:100%;border-radius:14px;background:#fff;display:block}
+#res button{width:100%;min-height:50px;border-radius:14px;border:0;background:var(--acc);font-weight:700;font-size:17px;margin-top:14px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="stage"><video id="vid" playsinline muted autoplay></video><canvas id="ov"></canvas></div>
+<div class="ret"></div>
+<div class="top">
+  <div class="steps"><span id="st1" class="on">1 側面：長＋高</span><span id="st2">2 俯視：寬</span></div>
+  <div class="pill" id="msg">準備中…</div>
+</div>
+<div class="panel">
+  <div class="dims">
+    <div><small>長 mm</small><b id="dL">—</b></div>
+    <div><small>寬 mm</small><b id="dW">—</b></div>
+    <div><small>高 mm</small><b id="dH">—</b></div>
+  </div>
+  <div class="bar"><i id="prog"></i></div>
+  <div class="btns">
+    <button id="redo">↺ 重來</button>
+    <button id="lock" class="pri">記下這一步</button>
+    <label>🖼 用照片<input type="file" accept="image/*" id="file" hidden></label>
+  </div>
+  <div class="cfg">尺規：<select id="ref"><option value="85.6">信用卡／悠遊卡 85.6mm</option><option value="90">名片 90mm</option></select></div>
+</div>
+<div id="start">
+  <h1>商品尺寸掃描</h1>
+  <p><b>步驟 1</b>：把卡片墊在商品底下（卡片比商品長、兩端露出來），鏡頭和商品同高、從側面對準。<br><b>步驟 2</b>：把商品平放，鏡頭從正上方對準。<br>數字穩定後會自動記下。</p>
+  <button id="go">開啟鏡頭</button>
+  <label>沒有鏡頭？改用照片<input type="file" accept="image/*" id="file0" hidden></label>
+  <p id="err" style="color:#ff8a6a"></p>
+</div>
+<div id="res">
+  <h2 id="rt"></h2>
+  <p>以卡片長度為尺規換算。一般鏡頭約有 ±5% 誤差；商品越接近卡片、鏡頭越正越準。</p>
+  <img id="sheet" alt="尺寸圖">
+  <p>長按圖片可以存到相簿。</p>
+  <button id="again">再量一個</button>
+</div>
+
+<script src="measure-live.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const vid = $('vid'), ov = $('ov'), octx = ov.getContext('2d');
+const work = document.createElement('canvas'), wctx = work.getContext('2d', { willReadFrequently: true });
+let step = 1, hist = [], side = null, topRatio = null, still = null, running = false;
+const f1 = v => v.toFixed(1);
+
+function setMsg(t) { $('msg').textContent = t; }
+function showDims() {
+  const L = side ? side.L : null, H = side ? side.H : null, W = side && topRatio ? side.L * topRatio : null;
+  $('dL').textContent = L ? f1(L) : '—'; $('dH').textContent = H ? f1(H) : '—'; $('dW').textContent = W ? f1(W) : '—';
+  $('dL').classList.toggle('lock', !!side); $('dH').classList.toggle('lock', !!side); $('dW').classList.toggle('lock', !!topRatio);
+  $('st1').className = side ? 'done' : (step === 1 ? 'on' : ''); $('st2').className = topRatio ? 'done' : (step === 2 ? 'on' : '');
+}
+
+// 取得一幀（影片或照片），縮到寬 360 處理
+function grab(src, sw, sh) {
+  const W = 360, H = Math.round(sh / sw * W);
+  work.width = W; work.height = H; wctx.drawImage(src, 0, 0, W, H);
+  return wctx.getImageData(0, 0, W, H);
+}
+// 把處理座標畫回螢幕（object-fit: cover）
+function mapper(sw, sh) {
+  const vw = ov.clientWidth, vh = ov.clientHeight, s = Math.max(vw / sw, vh / sh), ox = (vw - sw * s) / 2, oy = (vh - sh * s) / 2, k = sw / 360;
+  return (x, y) => [ox + x * k * s, oy + y * k * s];
+}
+function draw(det, sw, sh) {
+  const dpr = devicePixelRatio || 1;
+  if (ov.width !== ov.clientWidth * dpr) { ov.width = ov.clientWidth * dpr; ov.height = ov.clientHeight * dpr; }
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0); octx.clearRect(0, 0, ov.clientWidth, ov.clientHeight);
+  if (!det) return;
+  const M = mapper(sw, sh);
+  if (det.poly) {
+    octx.strokeStyle = '#ff7a1a'; octx.lineWidth = 3; octx.fillStyle = 'rgba(255,122,26,.15)';
+    octx.beginPath(); det.poly.forEach((p, i) => { const q = M(...p); i ? octx.lineTo(...q) : octx.moveTo(...q); }); octx.closePath(); octx.fill(); octx.stroke();
+  }
+  if (det.card) {
+    const a = M(det.card.x0, det.card.y), b = M(det.card.x1, det.card.y);
+    octx.strokeStyle = '#3aa0ff'; octx.lineWidth = 5; octx.beginPath(); octx.moveTo(...a); octx.lineTo(...b); octx.stroke();
+  }
+}
+
+function process(img, sw, sh, src) {
+  const refMM = +$('ref').value;
+  const det = step === 1 ? LiveMeasure.side(img, refMM) : LiveMeasure.top(img);
+  draw(det, sw, sh);
+  if (!det || det.error) { setMsg(det && det.error || '把圓圈對準商品'); hist = []; $('prog').style.width = '0'; return; }
+  hist.push(det); if (hist.length > 20) hist.shift();
+  const key = step === 1 ? 'L' : 'ratio', vals = hist.map(h => h[key]).sort((a, b) => a - b), med = vals[vals.length >> 1];
+  const spread = (vals[vals.length - 1] - vals[0]) / med, prog = Math.min(1, hist.length / 15) * (spread < 0.04 ? 1 : 0.6);
+  $('prog').style.width = prog * 100 + '%';
+  if (step === 1) { $('dL').textContent = f1(det.L); $('dH').textContent = f1(det.H); setMsg('拿穩…正在讀取長和高'); }
+  else { $('dW').textContent = side ? f1(side.L * det.ratio) : '—'; setMsg('拿穩…正在讀取寬'); }
+  if (hist.length >= 15 && spread < 0.04) commit();
+}
+function median(key) { const v = hist.map(h => h[key]).sort((a, b) => a - b); return v[v.length >> 1]; }
+function commit() {
+  if (!hist.length) return;
+  if (step === 1) { side = { L: median('L'), H: median('H') }; step = 2; hist = []; try { navigator.vibrate && navigator.vibrate(40); } catch (e) {} setMsg('✓ 長和高記下了。把商品平放，從正上方對準'); }
+  else { topRatio = median('ratio'); hist = []; showResult(); }
+  showDims();
+}
+$('lock').onclick = commit;
+$('redo').onclick = () => { step = 1; side = null; topRatio = null; hist = []; showDims(); setMsg('步驟 1：卡片墊在商品底下，從側面對準'); };
+$('again').onclick = () => { $('res').style.display = 'none'; $('redo').onclick(); };
+
+function loop() {
+  if (!running) return;
+  if (vid.readyState >= 2 && vid.videoWidth) process(grab(vid, vid.videoWidth, vid.videoHeight), vid.videoWidth, vid.videoHeight);
+  setTimeout(() => requestAnimationFrame(loop), 90);
+}
+$('go').onclick = async () => {
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false });
+    vid.srcObject = st; await vid.play();
+    $('start').style.display = 'none'; running = true; setMsg('步驟 1：卡片墊在商品底下，從側面對準'); showDims(); loop();
+  } catch (e) { $('err').textContent = '打不開鏡頭：請在 Safari 打開這個網址，並允許使用相機。（' + e.name + '）'; }
+};
+// 照片模式：同一套流程，一張照片當一幀，連跑 15 次
+function usePhoto(f) {
+  const im = new Image();
+  im.onload = () => {
+    $('start').style.display = 'none'; running = false; vid.style.display = 'none';
+    $('stage').style.background = `center/cover no-repeat url("${im.src}")`;
+    // 同一張照片跑到這一步記下為止（不會跑進下一步）
+    const s0 = step, done0 = !!topRatio; hist = [];
+    for (let i = 0; i < 16 && step === s0 && !!topRatio === done0; i++) process(grab(im, im.naturalWidth, im.naturalHeight), im.naturalWidth, im.naturalHeight);
+  };
+  im.src = URL.createObjectURL(f);
+}
+$('file').onchange = e => { e.target.files[0] && usePhoto(e.target.files[0]); e.target.value = ''; };
+$('file0').onchange = e => { if (e.target.files[0]) { showDims(); usePhoto(e.target.files[0]); } e.target.value = ''; };
+
+function showResult() {
+  const L = side.L, H = side.H, W = side.L * topRatio;
+  $('rt').textContent = `長 ${f1(L)} × 寬 ${f1(W)} × 高 ${f1(H)} mm`;
+  $('sheet').src = LiveMeasure.sheet(L, W, H);
+  $('res').style.display = 'block';
+}
+}
+</script>
+</body>
+</html>
