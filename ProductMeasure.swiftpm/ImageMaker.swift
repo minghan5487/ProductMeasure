@@ -72,10 +72,10 @@ enum ImageMaker {
                 let str = t as NSString, sz = str.size(withAttributes: lab)
                 str.draw(at: CGPoint(x: p.x - sz.width / 2, y: p.y - sz.height / 2), withAttributes: lab)
             }
-            let a = P(l / 2, 0, 0), b = P(0, 0, w / 2), hh = P(0, h / 2, 0)
+            let a = P(l / 2, 0, 0), b = P(0, 0, w / 2), hh = P(0, h / 2, w)
             label("長 \(L)", CGPoint(x: a.x + 40, y: a.y + 50))
             label("寬 \(W)", CGPoint(x: b.x - 40, y: b.y + 50))
-            label("高 \(H)", CGPoint(x: hh.x - 110, y: hh.y))
+            label("高 \(H)", CGPoint(x: hh.x - 90, y: hh.y))
 
             let note: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 30), .foregroundColor: UIColor.gray]
             ("單位：mm　LiDAR 自動量測，外接盒尺寸" as NSString).draw(at: CGPoint(x: 80, y: size.height - 80), withAttributes: note)
