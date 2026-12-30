@@ -119,7 +119,7 @@ function draw(det, sw, sh) {
     octx.beginPath(); det.poly.forEach((p, i) => { const q = M(...p); i ? octx.lineTo(...q) : octx.moveTo(...q); }); octx.closePath(); octx.fill(); octx.stroke();
   }
   if (det.card) {
-    const a = M(det.card.x0, det.card.y), b = M(det.card.x1, det.card.y);
+    const a = M(det.card.x0, det.card.y0 ?? det.card.y), b = M(det.card.x1, det.card.y1 ?? det.card.y);
     octx.strokeStyle = '#3aa0ff'; octx.lineWidth = 5; octx.beginPath(); octx.moveTo(...a); octx.lineTo(...b); octx.stroke();
   }
 }

@@ -70,43 +70,57 @@ function check(g) {
   return null;
 }
 
-// ---- 側面：長、高 ----
+// ---- 側面：長、高（任何角度：手機直拿、橫拿、歪拿都可以）----
 function side(img, refMM, tr) {
   const sp = findSeed(img, tr); if (!sp) return { error: '跟丟了：點一下畫面上的商品', lost: true };
   const g = grow(img, sp), e = check(g); if (e) return { error: e, lost: !!tr };
   const { W, H } = g, d = img.data, m = open(g.mask, W, H, 5), b = bbox(m, W, H);
-  if (b.a < 50) return { error: '把圓圈對準商品' };
+  if (b.a < 50) return { error: '把商品放進畫面' };
   if (b.x0 <= 1 || b.x1 >= W - 2 || b.y0 <= 1 || b.y1 >= H - 2) return { error: '商品要整個在畫面裡，鏡頭拿遠一點' };
-  const pw = b.x1 - b.x0 + 1, ph = b.y1 - b.y0 + 1, cx = (b.x0 + b.x1) >> 1;
+  // 商品的方向：最小外接矩形
+  const pts = [];
+  for (let y = b.y0; y <= b.y1; y++) for (let x = b.x0; x <= b.x1; x++) { const i = y * W + x; if (m[i] && (!m[i - 1] || !m[i + 1] || !m[i - W] || !m[i + W])) pts.push([x + .5, y + .5]); }
+  const r = minRect(hull(pts)), C = r.corners;
+  const tk = { x: C.reduce((a, p) => a + p[0], 0) / 4, y: C.reduce((a, p) => a + p[1], 0) / 4, c: g.seed };
 
-  // 找卡片：商品底部附近、往左右延伸超過商品的亮色細線
-  // 卡片從側面看是一條「比上下都亮、偏灰白」的細線；從商品左右兩側往外找
-  const L_ = (x, y) => (y < 0 || y >= H) ? 0 : lum(d, (y * W + x) * 4);
-  const isLine = (x, y) => {
-    for (let yy = y - 1; yy <= y + 1; yy++) {
-      if (yy < 4 || yy >= H - 4) continue;
-      const i = (yy * W + x) * 4, mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]);
-      const c = L_(x, yy), up = Math.max(L_(x, yy - 3), L_(x, yy - 4)), dn = Math.max(L_(x, yy + 3), L_(x, yy + 4));
-      if (mx - mn < 45 && c > up + 10 && c > dn + 10) return true;
+  // 卡片從側面看是一條「比兩側都亮、偏灰白」的細線
+  const L_ = (x, y) => { x = Math.round(x); y = Math.round(y); return (x < 0 || y < 0 || x >= W || y >= H) ? -1 : lum(d, (y * W + x) * 4); };
+  const isLine = (x, y, nx, ny) => {
+    for (let o = -1; o <= 1; o++) {
+      const px = x + nx * o, py = y + ny * o, xi = Math.round(px), yi = Math.round(py);
+      if (xi < 4 || yi < 4 || xi >= W - 4 || yi >= H - 4) continue;
+      const i = (yi * W + xi) * 4, mx = Math.max(d[i], d[i + 1], d[i + 2]), mn = Math.min(d[i], d[i + 1], d[i + 2]), c = lum(d, i);
+      const a = Math.max(L_(px + nx * 3, py + ny * 3), L_(px + nx * 4, py + ny * 4)), bb = Math.max(L_(px - nx * 3, py - ny * 3), L_(px - nx * 4, py - ny * 4));
+      if (mx - mn < 45 && c > a + 10 && c > bb + 10) return true;
     }
     return false;
   };
+  // 沿商品四個邊各找一次：從邊的兩端往外延伸
   let best = null;
-  for (let y = Math.max(4, b.y1 - 6); y <= Math.min(H - 5, b.y1 + 14); y++) {
-    const run = (start, dir) => { let x = start, gap = 0, last = null; while (x > 0 && x < W - 1) { x += dir; if (isLine(x, y)) { last = x; gap = 0; } else if (last !== null && ++gap > 3) break; else if (last === null && Math.abs(x - start) > 6) break; } return last; };
-    const xl = run(b.x0 + 1, -1), xr = run(b.x1 - 1, 1);
-    if (xl === null || xr === null) continue;
-    const len = xr - xl;
-    if (len > pw * 1.05 && (!best || len > best.len)) best = { x0: xl, x1: xr, y, len };
+  for (let s2 = 0; s2 < 4; s2++) {
+    const A = C[s2], B = C[(s2 + 1) % 4], len0 = Math.hypot(B[0] - A[0], B[1] - A[1]);
+    if (len0 < 8) continue;
+    const ux = (B[0] - A[0]) / len0, uy = (B[1] - A[1]) / len0;
+    // 往商品外面的法向量
+    let nx = -uy, ny = ux; if ((A[0] + nx - tk.x) * nx + (A[1] + ny - tk.y) * ny < 0) { nx = -nx; ny = -ny; }
+    for (let off = -6; off <= 14; off++) {
+      const ax = A[0] + nx * off, ay = A[1] + ny * off;
+      const run = (t0, dir) => { let t = t0, gap = 0, last = null; for (let k = 0; k < 400; k++) { t += dir; const x = ax + ux * t, y = ay + uy * t; if (x < 1 || y < 1 || x > W - 2 || y > H - 2) return { last, edge: true }; if (isLine(x, y, nx, ny)) { last = t; gap = 0; } else if (last !== null && ++gap > 3) break; else if (last === null && Math.abs(t - t0) > 6) break; } return { last, edge: false }; };
+      const lo = run(1, -1), hi = run(len0 - 1, 1);
+      if (lo.last === null || hi.last === null) continue;
+      const len = hi.last - lo.last;
+      if (len > len0 * 1.05 && (!best || len > best.len))
+        best = { len, side: len0, other: s2 % 2 ? r.w : r.h, edge: lo.edge || hi.edge,
+                 x0: ax + ux * lo.last, y0: ay + uy * lo.last, x1: ax + ux * hi.last, y1: ay + uy * hi.last };
+    }
   }
-  const tk = { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, c: g.seed };
-  if (!best) return { error: '找不到卡片：卡片要墊在商品底下，兩端露出商品外面', poly: rect(b), track: tk };
-  if (best.x0 <= 1 || best.x1 >= W - 2) return { error: '卡片兩端要完整入鏡，鏡頭拿遠一點', poly: rect(b), card: best, track: tk };
-  // 深度修正：卡片那條線比商品輪廓（商品最寬處在它的中間深度）更靠近鏡頭，看起來偏長 → 商品被算小。
-  // 鏡頭距離 Z 由卡片像素長度估計（iPhone 1x 主鏡頭約 26mm 等效焦距），輪廓在卡片後方約 DEPTH_MM。
-  const f = 26 / 43.267 * Math.hypot(W, H), Z = f * refMM / best.len;
-  const k = refMM / best.len * (1 + DEPTH_MM / Z);
-  return { L: pw * k, H: ph * k, poly: rect(b), card: best, Z, track: { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, c: g.seed }, sharp: sharpness(img, b) };
+  if (!best) return { error: '找不到卡片：卡片要墊在商品底下，兩端露出商品外面', poly: C, track: tk };
+  if (best.edge) return { error: '卡片兩端要完整入鏡，鏡頭拿遠一點', poly: C, card: best, track: tk };
+  // 深度修正（見上方 DEPTH_MM）
+  const f = 26 / 43.267 * Math.hypot(W, H), Z = f * refMM / best.len, k = refMM / best.len * (1 + DEPTH_MM / Z);
+  // 平行卡片的那一邊 = 長，垂直的 = 高
+  const par = best.side, perp = Math.abs(par - r.w) < Math.abs(par - r.h) ? r.h : r.w;
+  return { L: par * k, H: perp * k, poly: C, card: best, Z, track: tk, sharp: sharpness(img, b) };
 }
 const rect = b => [[b.x0, b.y0], [b.x1, b.y0], [b.x1, b.y1], [b.x0, b.y1]];
 
