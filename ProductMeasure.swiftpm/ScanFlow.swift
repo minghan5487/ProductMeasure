@@ -38,22 +38,30 @@ final class ScanModel: ObservableObject {
         phase = .capturing
         dims = nil
 
+        // 每 0.3 秒直接讀 session 的狀態（不靠事件通知，避免漏掉「準備好了」）
+        // 並且自動往下走：準備好 → 自動框選；繞完一圈 → 自動完成
         tasks.append(Task { [weak self] in
-            for await st in s.stateUpdates {
-                guard let self else { return }
+            var autoDetected = false
+            while !Task.isCancelled {
+                guard let self, let s = self.session else { return }
+                let st = s.state
                 self.captureState = st
+                self.feedbackText = ScanModel.describe(s.feedback)
                 switch st {
+                case .ready:
+                    if !autoDetected { autoDetected = s.startDetecting() }
+                case .capturing:
+                    if s.userCompletedScanPass { s.finish() }
                 case .completed:
                     self.reconstruct()
+                    return
                 case .failed(let err):
                     self.phase = .failed("掃描失敗：\(err.localizedDescription)")
-                default: break
+                    return
+                default:
+                    break
                 }
-            }
-        })
-        tasks.append(Task { [weak self] in
-            for await fb in s.feedbackUpdates {
-                self?.feedbackText = ScanModel.describe(fb)
+                try? await Task.sleep(nanoseconds: 300_000_000)
             }
         })
     }
@@ -200,9 +208,9 @@ struct ScanFlowView: View {
     private var stepText: String {
         switch model.captureState {
         case .initializing: return "準備中…"
-        case .ready: return "對準商品，按「框選」"
-        case .detecting: return "確認框住整個商品，可以拖動框的邊調整"
-        case .capturing: return "繞著商品慢慢走一圈，會自動拍照"
+        case .ready: return "把商品放在畫面中間"
+        case .detecting: return "框住整個商品後，按下面的「開始掃描」"
+        case .capturing: return "繞著商品慢慢走一圈（會自動拍照，繞完自動結束）"
         case .finishing: return "整理中…"
         default: return ""
         }
