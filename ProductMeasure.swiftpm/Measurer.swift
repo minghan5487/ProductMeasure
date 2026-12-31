@@ -36,7 +36,11 @@ enum MeasureState: Equatable {
 /// 自動量測：把每一幀的 LiDAR 深度點投到世界座標，切出桌面上的商品，累積成體素，算出外接盒。
 final class Measurer {
     let voxel: Float = 0.004            // 4mm 體素
-    private struct Vox { var n: UInt16 = 0; var r: UInt32 = 0; var g: UInt32 = 0; var b: UInt32 = 0 }
+    private struct Vox { var n: UInt16 = 0; var r: UInt32 = 0; var g: UInt32 = 0; var b: UInt32 = 0; var t: TimeInterval = 0 }
+    // 只記得最近幾秒看到的點：鏡頭移開後，舊的（旁邊的東西、桌墊）會自動忘掉
+    private let memory: TimeInterval = 3.0
+    private var now: TimeInterval = 0
+    private var seedXZ: SIMD2<Float>?
     private var voxels: [Int64: Vox] = [:]
     private(set) var planeY: Float?
     private var productXZ: SIMD2<Float>?
@@ -49,6 +53,7 @@ final class Measurer {
     func reset() {
         voxels.removeAll(keepingCapacity: true)
         productXZ = nil
+        seedXZ = nil
         startTime = nil
         history.removeAll()
         lastBox = nil
@@ -128,16 +133,19 @@ final class Measurer {
 
         // 6. 累積到體素（連同顏色）
         let hasRGB = s.rgb.count == s.w * s.h * 3
+        now = s.time
+        seedXZ = p0xz
         for idx in product {
             let k = key(pts[idx])
             var v = voxels[k] ?? Vox()
             if v.n < 60000 {
                 v.n += 1
+                v.t = s.time
                 if hasRGB { let q = pix[idx] * 3; v.r += UInt32(s.rgb[q]); v.g += UInt32(s.rgb[q + 1]); v.b += UInt32(s.rgb[q + 2]) }
                 voxels[k] = v
             }
         }
-        if voxels.count > 250_000 { voxels = voxels.filter { $0.value.n >= 3 } }
+        if frames % 30 == 0 { voxels = voxels.filter { s.time - $0.value.t < memory } }
         if startTime == nil { startTime = s.time }
         frames += 1
         // 每兩幀算一次外接盒就夠了
@@ -260,8 +268,8 @@ final class Measurer {
         // 被看到至少兩次的體素才算（去掉 LiDAR 邊緣的飛點）
         var good: [SIMD3<Float>] = []
         var goodCol: [SIMD3<UInt8>] = []
-        let minHits = UInt16(max(3, min(60, Int(Float(frames) * 0.2))))
-        for (k, v) in voxels where v.n >= minHits {
+        let minHits = UInt16(max(3, min(18, Int(Float(frames) * 0.2))))
+        for (k, v) in voxels where v.n >= minHits && now - v.t < memory {
             let p = center(of: k)
             if p.y - planeY > 0.008 {
                 good.append(p)
@@ -270,6 +278,39 @@ final class Measurer {
             }
         }
         guard good.count >= 40 else { return nil }
+
+        // 只留和準心連在一起的那一團（旁邊分開的東西，例如耳機盒，不算）
+        if let seed = seedXZ {
+            var cells: [SIMD2<Int32>: [Int]] = [:]
+            for (i, p) in good.enumerated() { cells[SIMD2(Int32((p.x / voxel).rounded(.down)), Int32((p.z / voxel).rounded(.down))), default: []].append(i) }
+            let sc = SIMD2(Int32((seed.x / voxel).rounded(.down)), Int32((seed.y / voxel).rounded(.down)))
+            // 起點：離準心最近的格子
+            var start = sc
+            if cells[sc] == nil {
+                var best = Float.greatestFiniteMagnitude
+                for c in cells.keys {
+                    let dx = Float(c.x - sc.x), dz = Float(c.y - sc.y)
+                    let d = dx * dx + dz * dz
+                    if d < best { best = d; start = c }
+                }
+                if best > 100 { return nil }   // 4 公分內都沒有商品
+            }
+            var seen: Set<SIMD2<Int32>> = [start]
+            var queue = [start]
+            var qi = 0
+            while qi < queue.count {
+                let c = queue[qi]; qi += 1
+                for dx: Int32 in -1...1 { for dz: Int32 in -1...1 where dx != 0 || dz != 0 {
+                    let nb = SIMD2(c.x + dx, c.y + dz)
+                    if cells[nb] != nil && !seen.contains(nb) { seen.insert(nb); queue.append(nb) }
+                } }
+            }
+            var keep: [Int] = []
+            for c in seen { keep.append(contentsOf: cells[c]!) }
+            good = keep.map { good[$0] }
+            goodCol = keep.map { goodCol[$0] }
+            guard good.count >= 40 else { return nil }
+        }
 
         // XZ 網格：去掉鄰居太少的孤立格子
         var grid: [SIMD2<Int32>: Int] = [:]
